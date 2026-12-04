@@ -7,7 +7,7 @@ import { imageSize, sniffImage } from "./images.mjs";
  * One review session lives in one folder:
  *
  *   session.json   written only by the agent's CLI calls
- *   answers.jsonl  written only by the dashboard server, append-only
+ *   answers.jsonl  append-only answers and preview comments
  *   server.json    the running dashboard (pid, port, token)
  *   shots/         copies of every image the dashboard may show
  *
@@ -107,14 +107,24 @@ export function readMerged(out) {
       deliveredAt: delivered?.at || null
     };
   });
-  return { ...session, asks };
+  const previewComments = answers.filter((line) => line.type === "preview-comment" && line.sessionStartedAt === session.startedAt)
+    .map((line) => ({ ...line, reply: session.previewReplies?.[line.id] || null }));
+  return { ...session, asks, previewComments };
 }
 
 /** Read, change, and write session.json under a lock so two quick CLI calls cannot clobber each other. */
-export function mutate(out, change) {
+export function withSessionLock(out, work) {
   fs.mkdirSync(out, { recursive: true });
   const release = acquire(files.lock(out));
   try {
+    return work();
+  } finally {
+    release();
+  }
+}
+
+export function mutate(out, change) {
+  return withSessionLock(out, () => {
     const current = readSession(out) || emptySession();
     const draft = structuredClone(current);
     change(draft);
@@ -127,9 +137,7 @@ export function mutate(out, change) {
     fs.writeFileSync(tmp, `${JSON.stringify(draft, null, 2)}\n`);
     fs.renameSync(tmp, target);
     return draft;
-  } finally {
-    release();
-  }
+  });
 }
 
 export function emptySession(steps = DEFAULT_STEPS) {
@@ -148,6 +156,8 @@ export function emptySession(steps = DEFAULT_STEPS) {
     shots: [],
     listing: null,
     audit: null,
+    livePreview: null,
+    previewReplies: {},
     agentSeenAt: null,
     log: [],
     summary: null
@@ -334,6 +344,7 @@ export function publishAsk(out, ask) {
       ...(option.ends ? { ends: true } : {}),
       // `repeat` means this answer opens another round, so the step stays open. `then` is what the agent does next.
       ...(option.repeat ? { repeat: true } : {}),
+      ...(option.awaitResult ? { awaitResult: true } : {}),
       ...(option.then ? { then: option.then } : {})
     })),
     affects: ask.affects || [],
@@ -343,6 +354,9 @@ export function publishAsk(out, ask) {
     ...(ask.scope ? { scope: ask.scope, scopeSha: ask.scopeSha || "" } : {})
   };
   const session = mutate(out, (draft) => {
+    if (["feedback", "adobe-automation"].includes(ask.id) && readMerged(out)?.previewComments.some((comment) => !comment.reply)) {
+      throw new Error("Address queued preview comments before opening the Adobe test card.");
+    }
     draft.asks = draft.asks.filter((item) => item.id !== ask.id);
     draft.asks.push(normalized);
     const step = stepForAsk(ask.id, draft);
@@ -419,12 +433,16 @@ function attachmentFields(out, ask, option, { text = "", images = [] } = {}) {
 /** Write each image under shots/ with a name the dashboard may serve. Returns the session-relative paths. */
 export function saveFeedbackImages(out, ask, buffers) {
   const dir = path.join(out, "shots");
-  fs.mkdirSync(dir, { recursive: true });
-  return buffers.map((buf, index) => {
+  const targets = buffers.map((buf, index) => {
     if (buf.length > ATTACH_LIMITS.imageBytes) throw new Error(`Screenshot ${index + 1} is over ${ATTACH_LIMITS.imageBytes / 1024 / 1024} MB.`);
     const kind = sniffImage(buf);
     if (!kind) throw new Error(`Screenshot ${index + 1} is not a PNG, JPEG, or WebP image.`);
     const name = `fb-${ask.nonce}-${index + 1}.${kind.ext}`;
+    return { buf, name };
+  });
+  if (!targets.length) return [];
+  fs.mkdirSync(dir, { recursive: true });
+  return targets.map(({ buf, name }) => {
     fs.writeFileSync(path.join(dir, name), buf);
     return `shots/${name}`;
   });
@@ -479,7 +497,8 @@ function settleStep(out, draft, stepId) {
   // An answer that opens another round keeps the step going until a round ends without one.
   const again = published.some((ask) => {
     const line = lines.find((item) => item.type === "answer" && item.askId === ask.id && item.nonce === ask.nonce);
-    return ask.options.find((item) => item.id === line?.value)?.repeat;
+    const option = ask.options.find((item) => item.id === line?.value);
+    return option?.repeat || option?.awaitResult;
   });
   if (again) return;
   const detail = draft.steps.find((step) => step.id === stepId)?.detail || "";
@@ -494,12 +513,14 @@ export function matchOption(ask, value) {
 }
 
 export function finish(out, summary, { stopped = false } = {}) {
-  const current = readSession(out);
-  const docs = current?.steps?.find((step) => step.id === "docs");
-  if (!stopped && docs && docs.status !== "done" && docs.status !== "skipped") {
-    throw new Error("The docs were never saved. Run the docs command before done.");
-  }
   return mutate(out, (draft) => {
+    const docs = draft.steps.find((step) => step.id === "docs");
+    if (!stopped && docs && docs.status !== "done" && docs.status !== "skipped") {
+      throw new Error("The docs were never saved. Run the docs command before done.");
+    }
+    if (!stopped && readMerged(out)?.previewComments.some((comment) => !comment.reply)) {
+      throw new Error("Preview comments are still waiting for a reply. Run session comments before done.");
+    }
     draft.summary = summary || null;
     for (const step of draft.steps) {
       if (step.status === "running" || step.status === "waiting") setStepIn(draft, step.id, "done", null);
@@ -511,7 +532,7 @@ export function finish(out, summary, { stopped = false } = {}) {
 
 export function stepForAsk(id, draft) {
   if (draft.askSteps?.[id]) return draft.askSteps[id];
-  if (id === "mode") return null;
+  if (id === "mode" || id.startsWith("clarify-")) return null;
   return draft.steps.find((step) => step.status === "running")?.id || null;
 }
 

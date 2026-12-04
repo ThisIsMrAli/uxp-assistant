@@ -1,15 +1,15 @@
 # Try it: bugs from the developer
 
-UXP does not run in a browser, and nothing here can open Premiere Pro, Photoshop, or InDesign. The developer can. The try step turns what they see into fixes.
+UXP Playground provides a browser preview with mocked host behavior. The developer loads the plugin in the actual Adobe app and reports what they see.
 
 ## The loop
 
-1. `check` says ok. `session next` says run `node scripts/skill.mjs feedback`.
+1. After `check`, review the build with `preview`. Then `session next` says to run `node scripts/skill.mjs feedback`.
 2. `feedback` publishes round 1. The card says how to load the build (UXP Developer Tool, Add Plugin, the `dist/manifest.json`, Load; or the `.ccx`), has a box for words, takes up to six screenshots, and offers two choices:
    - **Something is wrong, or I want a change.** Needs words or a screenshot.
    - **No more bugs, finish.** Ends the loop and the session.
 3. You `wait`. The answer carries `text` and `images` (absolute paths under the session's `shots/`). The report is filed as note `fb<round>`, with its screenshots, in the dashboard's Notes tab.
-4. Read it, fix it, `check`, mark the notes fixed, and run `feedback --changed "<what you changed>"`. Round 2 shows what changed and what is fixed, and asks the developer to reload and try again.
+4. Read it, fix it, run `check` and repeat browser review. Mark the notes fixed, then run `feedback --changed "<what you changed>"`. The next round asks the developer to reload and try again.
 5. Repeat until they choose "No more bugs". That choice closes every `fb` note as confirmed by them.
 
 `session next` always knows where you are: after a bug report it prints the steps above with the words and screenshot paths; after you ask again it says wait.
@@ -36,7 +36,7 @@ node scripts/skill.mjs session answer --id feedback --value bugs --text "<their 
 
 ## No one to ask
 
-`start --yes` skips the try step. In a background or cloud run, `node scripts/skill.mjs feedback --skip` does too. The summary then says the plugin was built and packaged and not run in the Adobe app.
+`start --yes` skips the try step. In a background or cloud run, `node scripts/skill.mjs feedback --skip` does too. Summarize any optional Adobe test result separately from the skipped manual review.
 
 ## The upload
 

@@ -9,7 +9,7 @@ import { projectPath, resolvePlan, runBuild, runCheck, runDocs, writeBrief } fro
 import { HOSTS } from "../.claude/skills/uxp-assistant/scripts/lib/library.mjs";
 import { makePlan } from "../.claude/skills/uxp-assistant/scripts/lib/intent.mjs";
 import { nextAction } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/next.mjs";
-import { finish, readMerged } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/session.mjs";
+import { finish, readMerged, setStep } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/session.mjs";
 import { session, start } from "../.claude/skills/uxp-assistant/scripts/runtime/api.mjs";
 import { fakeAdobe } from "./fixtures/fake-adobe.mjs";
 
@@ -93,7 +93,7 @@ test("the plan is read from the request and written to the session, so no later 
   assert.equal(plan.name, "QR Codes");
   assert.equal(projectPath(plan), work, "an empty folder is the project");
   const questions = JSON.parse(fs.readFileSync(path.join(out, "questions.json"), "utf8")).map((item) => item.id);
-  assert.deepEqual(questions, ["mode", "runtime", "widgets", "design", "designNote", "feat-output", "plan", "tweak"]);
+  assert.deepEqual(questions, ["mode", "framework", "runtime", "widgets", "design", "designNote", "feat-output", "plan", "tweak"]);
   const card = JSON.parse(fs.readFileSync(path.join(out, "questions.json"), "utf8")).find((item) => item.id === "plan");
   assert.match(card.prompt, /Premiere Pro panel "QR Codes"/);
   assert.deepEqual(card.options.map((item) => item.id), ["build", "change", "stop"]);
@@ -108,8 +108,11 @@ test("a request that names no Adobe app gets one host question first, then the p
   assert.ok(questions.includes("runtime"));
   assert.equal(nextAction(out).ask, "host");
   await answer(ctx, "host", "phxs");
+  assert.equal(nextAction(out).ask, "framework");
+  await answer(ctx, "framework", "native-ts");
   assert.equal(nextAction(out).ask, "runtime");
   assert.equal(resolvePlan(out).host, "phxs");
+  assert.equal(resolvePlan(out).framework, "native-ts");
 });
 
 test("next walks mode, plan, docs, build, implement, check, finish with no other question", async () => {
@@ -192,8 +195,9 @@ test("docs saves the pages, records them on the session, and a skipped docs step
 });
 
 test("build narrows the starter's broad permissions to the request and writes the brief, the baseline, and the project path", async () => {
-  const { out, work } = await begin();
+  const { out, ctx, work } = await begin();
   await assert.rejects(runBuild(out, { scaffoldImpl, installImpl }), /docs are not saved/);
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   assert.equal(built.ok, true);
@@ -206,7 +210,7 @@ test("build narrows the starter's broad permissions to the request and writes th
   assert.match(brief, /create a plugin that create high quality qr codes in premiere/);
   assert.match(brief, /premierepro\.d\.ts/);
   assert.match(brief, /Do not stop to ask the developer/);
-  assert.match(brief, /not run in the Adobe app/);
+  assert.match(brief, /optional Adobe app test/);
   assert.equal(fs.existsSync(path.join(out, "baseline.json")), true);
   assert.equal(readMerged(out).addon.path, built.project);
   // Running build again keeps the project and does not fail.
@@ -215,7 +219,8 @@ test("build narrows the starter's broad permissions to the request and writes th
 });
 
 test("a request that names the clipboard keeps the clipboard key and nothing else", async () => {
-  const { out } = await begin("a premiere plugin that copies the sequence name to the clipboard");
+  const { out, ctx } = await begin("a premiere plugin that copies the sequence name to the clipboard");
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   const config = fs.readFileSync(path.join(built.project, "uxp.config.ts"), "utf8");
@@ -250,13 +255,14 @@ test("check refuses the starter, lists errors with fixes, then passes once the c
   assert.equal(good.ok, true, JSON.stringify(good.errors));
   assert.match(good.docs, /Premiere types saved/);
   assert.equal(good.hostExecuted, false);
-  assert.match(good.note, /not run in the Adobe app/);
+  assert.match(good.note, /Adobe app verification is recorded separately/);
   assert.match(good.load, /UXP Developer Tool/);
   assert.equal(good.artifacts.length, 1);
   const open = readMerged(out).notes.filter((note) => note.status === "open");
   assert.deepEqual(open.map((note) => note.severity), ["low"], "the fixed errors close; only the no-tests warning stays open");
-  assert.equal(nextAction(out).action, "try", "a clean build leads to the developer trying it, not straight to done");
+  assert.equal(nextAction(out).action, "preview", "a clean build leads to browser review");
   assert.match(fs.readFileSync(path.join(out, "load.txt"), "utf8"), /UXP Developer Tool/);
+  setStep(out, "preview", "skipped", "Browser unavailable in this test");
   await runFeedback(out, { skip: true });
   assert.equal(nextAction(out).action, "finish");
   finish(out, "Built the QR plugin. Not run in Premiere.");
@@ -264,7 +270,8 @@ test("check refuses the starter, lists errors with fixes, then passes once the c
 });
 
 test("a failed build is reported with the compiler output and keeps check from passing", async () => {
-  const { out } = await begin();
+  const { out, ctx } = await begin();
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   fs.writeFileSync(path.join(built.project, "src", "main.tsx"), "export const x = 1;\n");
@@ -276,7 +283,8 @@ test("a failed build is reported with the compiler output and keeps check from p
 });
 
 test("the brief points at pages that match the goal and not a page that only shares letters", async () => {
-  const { out } = await begin();
+  const { out, ctx } = await begin();
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   const brief = fs.readFileSync(writeBrief(out, resolvePlan(out), built.project), "utf8");
@@ -289,7 +297,8 @@ test("the brief points at pages that match the goal and not a page that only sha
 });
 
 test("check runs the project's TypeScript and reports errors in the files the assistant wrote, not the starter's", async () => {
-  const { out } = await begin();
+  const { out, ctx } = await begin();
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   assert.ok(built.steps.some((line) => /spectrum\.d\.ts/.test(line)) === false, "the fake starter has no tsconfig, so nothing is added");
@@ -309,7 +318,8 @@ test("check runs the project's TypeScript and reports errors in the files the as
 });
 
 test("the brief gives paths inside the docs folder, lists what the starter provides, and puts the goal's limits first", async () => {
-  const { out } = await begin();
+  const { out, ctx } = await begin();
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   const brief = fs.readFileSync(built.brief, "utf8");
@@ -335,7 +345,8 @@ test("the brief gives paths inside the docs folder, lists what the starter provi
 });
 
 test("a wrong host API is reported once, not again as a type error on the same line", async () => {
-  const { out } = await begin();
+  const { out, ctx } = await begin();
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const built = await runBuild(out, { scaffoldImpl, installImpl });
   fs.writeFileSync(path.join(built.project, "tsconfig.json"), "{}");
@@ -387,7 +398,8 @@ test("each Adobe app gets its own rule, and only Premiere gets the project-lifet
 });
 
 test("a goal UXP cannot do stops the scaffold and asks to change it or stop", async () => {
-  const { out } = await begin("a premiere panel that renders a webgl scene");
+  const { out, ctx } = await begin("a premiere panel that renders a webgl scene");
+  await confirm(ctx);
   await runDocs(out, { fetchImpl: fakeAdobe().fetchImpl });
   const blocked = await runBuild(out, { scaffoldImpl, installImpl });
   assert.equal(blocked.ok, false);

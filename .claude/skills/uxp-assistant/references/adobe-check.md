@@ -1,0 +1,11 @@
+# Optional Adobe app test
+
+Offer this step after the browser review. Identify the actual native controls, the target Adobe app, and UXP Developer Tools. When either app or native control is unavailable, run `adobe-check --capability unavailable --out <session>`. Continue to the manual feedback card.
+
+1. Run `adobe-check --capability available --agent "<chat app>" --out <session>` to offer the choice. In the dashboard, wait for the actual click. In chat, use the normal question flow. If the developer declines, rerun `adobe-check --out <session>` to record their choice and continue.
+2. If the developer opts in, rerun `adobe-check --out <session>`. The command publishes a UXP Developer Tools consent card, then a separate target Adobe app consent card. Wait for each response and rerun the command. In dashboard mode, keep both cards on the dashboard. If the native tool or operating system displays its own permission prompt, let the developer answer it there. Use only the apps needed for this test. If permission is denied or native control fails, stop the automated attempt and record the specific blocker.
+3. In UXP Developer Tools use **Add Plugin** on the printed built manifest, then **Load**. Confirm the connection to the intended Adobe host. Open the plugin panel and verify that it visibly loads. Exercise the main flow with disposable test data and a disposable document if the plugin edits a project. Ask before changing host preferences or switching document state outside the fixture.
+4. Record `adobe-check --result verified --evidence "<app and version, panel loaded, actions observed, outstanding checks>" --out <session>` only after seeing the panel and the stated results. Use `--result blocked` for a permission, connection, or environment blocker. Use `--result failed` when the plugin fails in the host, then fix it and run check and browser review again before retesting. Native verification applies to the build tested.
+5. Continue to manual feedback. Its initial card includes recorded successful smoke-test evidence. Summarize which parts were verified and which remain for Adobe testing.
+
+The CLI records the choice, shows the permission handoff, and stores the outcome. The agent's native controls operate the apps after consent.

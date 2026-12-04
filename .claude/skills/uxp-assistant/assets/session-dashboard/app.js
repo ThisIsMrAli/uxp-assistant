@@ -1,6 +1,7 @@
 // Session dashboard. No dependencies, no network except this server.
 // Every string from the add-on goes in through textContent, never through innerHTML.
 
+const { isBrowserExtensionError } = await import(`./preview-errors.mjs${new URL(import.meta.url).search}`);
 const token = document.body.dataset.token;
 const root = document.getElementById("app");
 const NS = "http://www.w3.org/2000/svg";
@@ -192,6 +193,7 @@ const el = {
   alert: h("div", { id: "alert", role: "status" }),
   stats: h("section", { class: "stats", "aria-label": "Summary" }),
   hero: h("section", { class: "card hero", "aria-live": "polite", "aria-labelledby": "hero-title" }),
+  workbench: h("section", { class: "card workbench", "aria-labelledby": "live-title", hidden: true }),
   sheet: h("div", { id: "sheet" }),
   tabs: h("div", { class: "tabs", role: "tablist", "aria-label": "Session details" }),
   pane: h("div", { class: "pane", role: "tabpanel" }),
@@ -221,13 +223,14 @@ el.box.addEventListener("click", (event) => { if (event.target === el.box) el.bo
 
 el.frame = h("div", { class: "frame" },
   h("nav", { class: "rail", "aria-label": "Session steps" }, el.railHead, el.steps),
-  h("main", { class: "main", id: "main" }, el.alert, el.sheet, el.hero, el.stats, el.tabs, el.pane),
+  h("main", { class: "main", id: "main" }, el.alert, el.sheet, el.workbench, el.hero, el.stats, el.tabs, el.pane),
   el.strip);
 root.append(
   h("header", { class: "topbar" }, h("div", { class: "brand" }, markSvg(), el.who), el.facts),
   el.frame,
   el.box
 );
+const live = createWorkbench();
 
 // ---- loading ------------------------------------------------------------------------------
 
@@ -255,12 +258,326 @@ function paint() {
   paintRail();
   paintAlert();
   paintSheet();
+  paintWorkbench();
   paintHero();
   paintStats();
   paintTabs();
   paintPane();
   paintStrip();
   paintTitle();
+}
+
+function createWorkbench() {
+  const preview = { shown: null, pinned: false, anchor: null, requestId: null, sending: false };
+  const stage = h("div", { class: "live-stage" });
+  const version = h("span", { class: "live-version" });
+  const progress = h("p", { class: "live-progress", role: "status" });
+  const activity = h("div", { class: "live-activity" });
+  const previewError = h("p", { class: "live-error", role: "status", hidden: true });
+  const theme = h("select", { id: "preview-theme", onchange: applyView },
+    h("option", { value: "dark" }, "Dark"), h("option", { value: "light" }, "Light"));
+  const size = h("select", { id: "preview-size", onchange: applyView },
+    h("option", { value: "preferred" }, "Preferred"), h("option", { value: "narrow" }, "Narrow"),
+    h("option", { value: "custom" }, "Custom"));
+  const width = h("input", { id: "preview-width", type: "number", min: 1, step: 1, value: 400, onchange: applyView });
+  const height = h("input", { id: "preview-height", type: "number", min: 1, step: 1, value: 500, onchange: applyView });
+  const panelSelect = h("select", { id: "preview-panel", onchange: () => {
+    preview.panel = panelSelect.value;
+    paintWorkbench();
+  } });
+  const field = (label, input) => h("div", { class: "live-field" }, h("label", { for: input.id }, label), input);
+  const panelField = field("Panel", panelSelect);
+  panelField.hidden = true;
+  const dimensions = h("div", { class: "live-dimensions", hidden: true }, field("Width in px", width), field("Height in px", height));
+  const follow = h("button", { class: "btn", type: "button", onclick: () => {
+    preview.pinned = !preview.pinned;
+    paintWorkbench();
+  } });
+  const controls = h("div", { class: "live-controls" },
+    panelField, field("Theme", theme), field("Size", size), follow, dimensions);
+  const kind = h("select", { id: "live-feedback-kind" });
+  const comment = h("textarea", { id: "live-comment", rows: 4, maxlength: 4000 });
+  const context = h("p", { class: "live-context", id: "live-comment-context" });
+  comment.setAttribute("aria-describedby", context.id);
+  const status = h("p", { class: "live-submit-status", role: "status" });
+  const send = h("button", { class: "btn primary", type: "submit" }, "Send comment");
+  const images = [];
+  let attaching = false;
+  const filePicker = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true, class: "sr", tabindex: "-1", "aria-label": "Select preview screenshots" });
+  const add = h("button", { class: "btn small", type: "button", onclick: () => filePicker.click() }, "Add screenshots");
+  const drop = h("div", { class: "drop live-drop" }, add, h("span", { class: "live-context" }, "Drop or paste up to 3"));
+  const attachments = h("ul", { class: "attached", "aria-label": "Preview screenshots to send" });
+  const waiting = h("p", { class: "live-context", hidden: true });
+  const comments = h("div", { class: "live-comments" });
+  const review = h("div", { class: "live-review" });
+  const form = h("form", { class: "live-form", onsubmit: submit },
+    field("Type", kind), field("Comment", comment), context, drop, filePicker, attachments,
+    h("div", { class: "live-form-actions" }, send, status));
+  el.workbench.append(
+    h("header", { class: "live-head" }, h("div", null, h("h2", { id: "live-title" }, "Live plugin preview"), progress), version),
+    h("div", { class: "live-layout" },
+      h("section", { class: "live-panel", "aria-label": "Interactive panel" },
+        controls, stage, previewError),
+      h("section", { class: "live-side", "aria-labelledby": "live-feedback-title" },
+        h("h3", { id: "live-feedback-title" }, "Your feedback"), form, waiting, comments)),
+    review,
+    h("details", { class: "live-details" }, h("summary", null, "Recent activity"), activity)
+  );
+
+  function applyView() {
+    if (!preview.frame || !preview.activePanel) return;
+    const narrow = size.value === "narrow";
+    const custom = size.value === "custom";
+    dimensions.hidden = !custom;
+    stage.dataset.size = size.value;
+    const display = positivePair(width, height);
+    preview.frame.width = custom && display ? display.width : narrow ? preview.activePanel.narrowWidth : preview.activePanel.width;
+    preview.frame.height = custom && display ? display.height : narrow ? preview.activePanel.narrowHeight : preview.activePanel.height;
+    preview.frame.contentWindow?.postMessage({ __pgParent: true, type: "setTheme", theme: theme.value }, "*");
+    updateAnchor();
+  }
+
+  function positivePair(widthField, heightField) {
+    if (![widthField.valueAsNumber, heightField.valueAsNumber].every((value) => Number.isSafeInteger(value) && value > 0)) return null;
+    return { width: widthField.valueAsNumber, height: heightField.valueAsNumber };
+  }
+
+  function formContext() {
+    const shown = preview.shown;
+    const active = preview.activePanel;
+    return shown && active ? { preview: active.id, revision: shown.revision, panel: active.label,
+      theme: theme.value, size: size.value, ...(size.value === "custom" ? positivePair(width, height) || {
+        width: Number(preview.frame?.width), height: Number(preview.frame?.height)
+      } : {}) } : {};
+  }
+
+  function updateAnchor() {
+    const anchor = preview.anchor || formContext();
+    context.textContent = anchor.revision
+      ? `For version ${anchor.revision} · ${[anchor.panel, anchor.theme, anchor.size === "custom" ? `${anchor.width} × ${anchor.height}` : anchor.size].filter(Boolean).join(" · ")}`
+      : "For the current build, while the first preview is prepared.";
+  }
+
+  comment.addEventListener("input", () => {
+    if (!comment.value.trim() && !images.length) preview.anchor = null;
+    else preview.anchor ||= formContext();
+    preview.requestId = null;
+    updateAnchor();
+  });
+  kind.addEventListener("change", () => { preview.requestId = null; });
+  filePicker.addEventListener("change", () => {
+    const files = [...filePicker.files];
+    filePicker.value = "";
+    addPreviewFiles(files);
+  });
+  drop.addEventListener("dragover", (event) => { event.preventDefault(); drop.dataset.over = "true"; });
+  drop.addEventListener("dragleave", () => { delete drop.dataset.over; });
+  drop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    delete drop.dataset.over;
+    addPreviewFiles(event.dataTransfer?.files || []);
+  });
+  form.addEventListener("paste", (event) => {
+    const pasted = [...(event.clipboardData?.files || [])].filter((file) => file.type.startsWith("image/"));
+    if (!pasted.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    addPreviewFiles(pasted);
+  });
+
+  function paintAttachments() {
+    fill(attachments, images.map((image, index) => h("li", null,
+      h("img", { src: image.dataUrl, alt: image.name }),
+      h("button", { type: "button", class: "btn small", "aria-label": `Remove screenshot ${index + 1}`, onclick: () => {
+        if (preview.sending) return;
+        images.splice(index, 1);
+        if (!images.length && !comment.value.trim()) preview.anchor = null;
+        preview.requestId = null;
+        paintAttachments();
+        updateAnchor();
+      } }, "Remove"))));
+  }
+
+  async function addPreviewFiles(files) {
+    if (attaching || preview.sending) return;
+    attaching = true;
+    send.disabled = true;
+    const anchor = preview.anchor || formContext();
+    status.textContent = "";
+    try {
+      for (const file of files) {
+        if (images.length >= 3) throw new Error("Add up to three screenshots per comment.");
+        if (!file.type.startsWith("image/")) throw new Error("Choose PNG, JPEG, or WebP screenshots.");
+        images.push(await prepareShot(file));
+        preview.anchor ||= anchor;
+        preview.requestId = null;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      attaching = false;
+      send.disabled = false;
+      paintAttachments();
+      updateAnchor();
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    const text = comment.value.trim();
+    if (preview.sending || attaching || !state?.workbench?.acceptsComments) return;
+    if (!text && !images.length) { status.textContent = "Write a comment or add a screenshot."; return; }
+    preview.requestId ||= crypto.randomUUID();
+    preview.sending = true;
+    send.disabled = true;
+    comment.readOnly = true;
+    kind.disabled = true;
+    status.textContent = "Sending…";
+    try {
+      const result = await fetch(api("/api/preview-feedback"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...(preview.anchor || formContext()), kind: kind.value, text, id: preview.requestId,
+          images: images.map((item) => ({ data: item.dataUrl })) })
+      });
+      if (!result.ok) throw new Error((await result.json()).error || "Could not send the comment.");
+      comment.value = "";
+      images.length = 0;
+      paintAttachments();
+      preview.anchor = null;
+      preview.requestId = null;
+      status.textContent = "Comment queued";
+      load();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      preview.sending = false;
+      send.disabled = false;
+      comment.readOnly = false;
+      kind.disabled = false;
+      updateAnchor();
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!preview.frame || event.source !== preview.frame.contentWindow || data?.__pg !== true || data.type !== "error"
+        || typeof data.payload?.message !== "string" || isBrowserExtensionError(data.payload)) return;
+    previewError.hidden = false;
+    previewError.textContent = `Preview error: ${data.payload.message.slice(0, 400)}`;
+  });
+
+  return { preview, stage, version, progress, activity, controls, panelField, panelSelect, follow, kind, form, waiting, comments, review, previewError, applyView, updateAnchor };
+}
+
+function paintWorkbench() {
+  const s = session();
+  const workbench = state?.workbench;
+  const latest = s?.livePreview;
+  const show = Boolean(workbench);
+  el.workbench.hidden = !show;
+  el.hero.hidden = show && !pendingAsk() && !finished();
+  if (!show) return;
+  const running = steps().find((step) => step.status === "running");
+  const doing = running?.doing || running?.detail || (finished() ? "Session finished" : pendingAsk()?.title || "Preparing the next step");
+  const message = running?.progress?.total ? `${doing} · ${running.progress.done}/${running.progress.total}` : doing;
+  if (live.progress.textContent !== message) live.progress.textContent = message;
+  const feed = [...(s.log || [])].slice(-4).reverse();
+  region(live.activity, JSON.stringify(feed), () => [feedList(feed)]);
+
+  const model = live.preview;
+  const shown = model.pinned ? model.shown : latest;
+  model.shown = shown || null;
+  const panels = shown?.panels || (shown ? [shown] : []);
+  const active = panels.find((item) => item.panel === model.panel) || panels[0];
+  model.activePanel = active || null;
+  live.panelField.hidden = panels.length < 2;
+  region(live.panelSelect, JSON.stringify(panels.map((item) => [item.panel, item.label])), () =>
+    panels.map((item) => h("option", { value: item.panel, text: item.label })));
+  if (active?.panel) live.panelSelect.value = active.panel;
+  const version = shown ? `Version ${shown.revision} · ${shown.draft ? "Draft" : "Checked build"}` : "Waiting for the first build";
+  live.version.textContent = version;
+  live.controls.hidden = !shown;
+  live.follow.textContent = model.pinned ? "Resume updates" : "Pause updates";
+  live.follow.setAttribute("aria-pressed", String(model.pinned));
+  if (model.pinned && shown?.id !== latest?.id) live.version.textContent += " · Update available";
+
+  region(live.stage, active?.id || "empty", () => {
+    live.previewError.hidden = true;
+    if (!active) {
+      model.frame = null;
+      return [h("p", { class: "live-empty" }, "The first runnable panel will appear here. You can leave feedback while it is being built.")];
+    }
+    model.frame = h("iframe", {
+      src: `/live-preview/${encodeURIComponent(active.id)}`, title: "Interactive plugin preview",
+      sandbox: "allow-scripts allow-modals allow-forms", referrerpolicy: "no-referrer",
+      width: active.width, height: active.height, onload: (event) => {
+        const frame = event.currentTarget;
+        live.applyView();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (frame.isConnected) frame.dataset.ready = "true";
+        }));
+      }
+    });
+    return [model.frame];
+  });
+  live.updateAnchor();
+
+  const feedback = s.previewComments || [];
+  live.form.hidden = !workbench.acceptsComments;
+  live.waiting.hidden = workbench.acceptsComments || finished();
+  live.waiting.textContent = "Use the Adobe app feedback card to send changes in this round.";
+  region(live.kind, JSON.stringify(workbench.kinds), () => Object.entries(workbench.kinds)
+    .map(([value, text]) => h("option", { value, text })));
+  region(live.comments, JSON.stringify(feedback), () => feedback.length ? [
+    h("ul", { class: "live-thread", "aria-label": "Preview comments" }, [...feedback].reverse().map((item) =>
+      h("li", null, h("div", { class: "live-row-meta" },
+        h("b", { text: workbench.kinds[item.kind] || "Comment" }),
+        h("span", { text: [item.revision && `Version ${item.revision}`, item.panel, item.reply ? "Answered" : "Queued"].filter(Boolean).join(" · ") })),
+      h("p", { text: item.text }),
+      (item.images || []).map((file, index) => h("button", { class: "btn small live-mark-button", type: "button", onclick: () => openBox(file, "Feedback screenshot") }, `Screenshot ${index + 1}`)),
+      item.reply ? h("p", { class: "live-reply", text: item.reply.text }) : null)))
+  ] : []);
+  paintCoverage(s);
+}
+
+function paintCoverage(s) {
+  const coverage = s.previewCoverage || [];
+  const issues = (s.notes || []).filter((note) => note.source === "preview");
+  const measured = s.previewMeasured || [];
+  const diagnostics = (s.previewDiagnostics || []).slice(0, 8);
+  const check = s.steps.find((step) => step.id === "check");
+  const statuses = { pending: "To check", checking: "Checking", passed: "Passed", issue: "Needs a fix", host: "Adobe app check" };
+  const current = (item) => check?.status === "done" && item.checkedAt && item.checkedAt === check.endedAt;
+  region(live.review, JSON.stringify([coverage, issues, measured, diagnostics, check?.status, check?.endedAt]), () => [
+    h("header", null, h("h3", null, "What the agent is checking"),
+      coverage.length ? h("span", { class: "live-context", text: `${coverage.filter((item) => item.status === "passed" && current(item)).length} of ${coverage.length} passed on the checked build` }) : null),
+    coverage.length ? h("ul", { class: "live-coverage" }, coverage.map((item) =>
+      h("li", null, h("div", null, h("strong", { text: item.label }),
+        item.evidence ? h("p", { text: item.evidence }) : null),
+        h("span", { class: "live-state", "data-state": item.status === "passed" && !current(item) ? "pending" : item.status, text: item.status === "passed" && !current(item) ? "Retest on final build" : statuses[item.status] })))) :
+      h("p", { class: "live-context" }, "Screens, controls, and their states will be listed as the panel takes shape."),
+    issues.length || measured.length || diagnostics.length ? h("div", { class: "live-issues" }, h("h4", null, "Issues found"),
+      h("ul", { class: "live-coverage" }, measured.map((item) => {
+        const hit = item.occurrences[0];
+        const openMark = (view, label) => h("button", { class: "btn small live-mark-button", type: "button",
+          onclick: () => openBox(view.shot, label) }, label);
+        const status = item.status === "open" ? "Measured" : item.status === "fixed" ? "Retested · fixed" : "Adobe app check";
+        return h("li", null, h("div", null, h("strong", { text: hit.screen }),
+          h("p", { text: hit.message }),
+          item.status === "deferred" && item.reason ? h("p", { text: item.reason }) : null,
+          openMark(hit, `View red mark ${hit.number}`),
+          item.verification ? openMark(item.verification, "View retest") : null,
+          item.occurrences.length > 1 ? h("details", { class: "live-context live-evidence" },
+            h("summary", null, `All ${item.occurrences.length} marked views`),
+            item.occurrences.map((view) => openMark(view, view.screen))) : null),
+        h("span", { class: "live-state", "data-state": item.status === "open" ? "issue" : item.status === "fixed" ? "passed" : "host" }, status));
+      }), issues.map((note) =>
+        h("li", null, h("div", null, h("strong", { text: note.screen || "Panel" }), h("p", { text: note.text }),
+          note.shot ? h("a", { href: fileUrl(note.shot), text: "View capture", target: "_blank", rel: "noopener" }) : null),
+        h("span", { class: "live-state", "data-state": note.status === "fixed" ? "passed" : "issue", text: note.status === "fixed" ? "Fixed" : note.status === "skipped" ? "Adobe app check" : "Open" }))),
+      diagnostics.map((item) => h("li", null, h("div", null, h("strong", { text: item.surface }), h("p", { text: item.message })),
+        h("span", { class: "live-state", "data-state": "issue" }, "Browser diagnostic"))))) : null
+  ]);
 }
 
 /** Findings, notes, details, and captures render only when the session actually has them. */
@@ -542,8 +859,10 @@ function paintSheet() {
   const s = session();
   const pending = pendingAsk();
   const answered = (s?.asks || []).filter((ask) => ask.status === "answered").sort((a, b) => Date.parse(b.answeredAt) - Date.parse(a.answeredAt))[0];
-  const fresh = !finished() && answered && (!answered.deliveredAt || nowMs() - Date.parse(answered.deliveredAt) < 20000);
-  const key = JSON.stringify([pending && `${pending.id}:${pending.nonce}`, !pending && fresh && [answered.id, answered.nonce, answered.deliveredAt], s?.mode]);
+  const fresh = !finished() && answered && (!state?.workbench || answered.id === "feedback")
+    && nowMs() - Date.parse(answered.deliveredAt || answered.answeredAt) < 20000;
+  const key = JSON.stringify([pending && `${pending.id}:${pending.nonce}`,
+    !pending && fresh && [answered.id, answered.nonce, answered.deliveredAt], s?.mode]);
   if (painted.get(el.sheet) === key) return;
   painted.set(el.sheet, key);
   if (pending) fill(el.sheet, s.mode === "dashboard" ? turn(pending) : chatTurn(pending));

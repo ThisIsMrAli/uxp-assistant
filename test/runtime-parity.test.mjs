@@ -68,7 +68,7 @@ test("dashboard start returns a url in under three seconds and does not fetch", 
   }
 });
 
-test("chat mode names AskQuestion and dashboard mode uses it only as the server-down fallback", async () => {
+test("chat mode names AskQuestion and dashboard mode preserves its channel on server failure", async () => {
   const out = temp();
   await start({ extensionPath, out, ...bins });
   await session(["mode", "--set", "chat", "--out", out], { extensionPath, out, ...bins });
@@ -77,7 +77,9 @@ test("chat mode names AskQuestion and dashboard mode uses it only as the server-
   await session(["mode", "--set", "dashboard", "--out", out], { extensionPath, out, ...bins });
   const down = await session(["ask", "--id", "goal", "--out", out], { extensionPath, out, ...bins });
   assert.equal(down.fallback, "server-down");
-  assert.match(down.next, /AskQuestion/);
+  assert.equal(down.channel, "dashboard");
+  assert.match(down.next, /same card/);
+  assert.doesNotMatch(down.next, /AskQuestion/);
 });
 
 test("a choice and a text answer move through ask and wait", async () => {

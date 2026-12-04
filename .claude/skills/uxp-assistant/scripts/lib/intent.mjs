@@ -4,7 +4,7 @@ import {
   namedPermissions,
   resolveRequestedPermissions,
 } from "./permissions.mjs";
-import { BOLT_APPS, BOLT_FRAMEWORKS, findApp } from "./stack.mjs";
+import { BOLT_APPS, FRAMEWORKS, findApp } from "./stack.mjs";
 
 /**
  * What the request already says. The skill reads the goal, so the developer is not asked
@@ -29,10 +29,17 @@ export function detectHost(goal) {
 }
 
 export function detectFramework(goal) {
+  return statedFramework(goal) || "react";
+}
+
+export function statedFramework(goal) {
   const text = String(goal || "");
   if (/\bsvelte\b/i.test(text)) return "svelte";
   if (/\bvue\b/i.test(text)) return "vue";
-  return "react";
+  if (/\breact\b/i.test(text)) return "react";
+  if (/\b(?:native|plain|vanilla)(?:\s+html(?:\s+and)?)?\s+(?:typescript|ts)\b/i.test(text)) return "native-ts";
+  if (/\b(?:native|plain|vanilla)(?:\s+html(?:\s+and)?)?\s+(?:javascript|js)\b/i.test(text)) return "native";
+  return "";
 }
 
 /** Set only when the sentence says native or WebView. Empty means the question is still open. */
@@ -398,11 +405,9 @@ export function makePlan({
   const facts = kind === "existing" && project ? projectFacts(project) : null;
   const host =
     normalizeHost(flags.host) || detectHost(text) || facts?.host || "";
-  const framework =
-    facts?.framework ||
-    (BOLT_FRAMEWORKS.some((item) => item.id === flags.framework)
-      ? flags.framework
-      : detectFramework(text));
+  const preferredFramework = facts?.framework ||
+    (FRAMEWORKS.some((item) => item.id === flags.framework) ? flags.framework : statedFramework(text));
+  const framework = preferredFramework || "react";
   const name = String(flags.name || facts?.name || (text ? deriveName(text) : "UXP Plugin")).trim();
   const id = String(flags.id || facts?.id || deriveId(name)).trim();
   const runtime =
@@ -423,6 +428,7 @@ export function makePlan({
     host,
     hostDetected: Boolean(host) && !flags.host,
     framework,
+    frameworkSpecified: Boolean(preferredFramework),
     name,
     id,
     runtime,
@@ -455,8 +461,10 @@ export function applyAnswers(plan, answers = {}) {
   const next = { ...plan };
   const host = normalizeHost(answers.host);
   if (host) next.host = host;
-  if (BOLT_FRAMEWORKS.some((item) => item.id === answers.framework))
+  if (next.kind !== "existing" && FRAMEWORKS.some((item) => item.id === answers.framework)) {
     next.framework = answers.framework;
+    next.frameworkSpecified = true;
+  }
   if (typeof answers.name === "string" && answers.name.trim())
     next.name = answers.name.trim().slice(0, 80);
   if (typeof answers.id === "string" && answers.id.trim())

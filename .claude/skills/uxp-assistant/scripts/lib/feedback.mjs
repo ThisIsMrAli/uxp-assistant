@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { hostLabel } from "./intent.mjs";
 import { resolvePlan } from "./flow.mjs";
+import { previewPending } from "./preview.mjs";
+import { pendingAdobeCheck } from "./adobe-check.mjs";
 import { sessionBin } from "../runtime/lib/paths.mjs";
 import { mutate, readMerged, setStep } from "../runtime/lib/session.mjs";
 
@@ -34,9 +36,13 @@ export function feedbackQuestion(out) {
   const fixedNotes = reports.filter((note) => note.status === "fixed");
   const stillOpen = reports.filter((note) => note.status === "open");
   const sinceLast = (session.feedbackChanged || "").trim();
+  const hostEvidence = session.hostCheck?.status === "verified" &&
+    session.hostCheck.checkedAt === session.steps.find((step) => step.id === "check")?.endedAt
+    ? session.hostCheck.evidence
+    : "";
   const prompt = round === 1
     ? [
-      `The plugin is built and packaged. Nobody has run it in ${label} yet, so you are the first test.`,
+      hostEvidence ? `An optional ${label} smoke test ran. ${hostEvidence}` : `The plugin is built and packaged. Please test this build in ${label}.`,
       `Load it: ${loadHelp(out)}`,
       "Use it the way a real user would. If anything is wrong (a bug, an error message, wrong text, a layout that looks off, a missing feature), choose the first option, type what you saw, and add screenshots. If everything works, choose the second."
     ].join("\n\n")
@@ -61,7 +67,7 @@ export function feedbackQuestion(out) {
         label: "Something is wrong, or I want a change",
         detail: "Type what you saw and add screenshots of the bug, error, or wrong text. The assistant fixes it, rebuilds, and asks you to try again.",
         repeat: true,
-        then: `The developer sent report ${round} (note fb${round}). 1) Read their words and open every screenshot file; you can view images. If the words already name what is wrong and what they expected, that is the fix; only ask a question in --changed when the expected result is missing. 2) If there is more than one problem, add one note each: ${sessionBin()} note --id fb${round}-1 --text "..." --out ${quoted(out)}. 3) Fix the code. Change only what the report names, and do not remove a feature to make a problem go away. 4) Run \`${check}\` until it says ok. 5) Mark each fixed note: ${sessionBin()} note --id <id> --status fixed --out ${quoted(out)}. 6) Run \`${again}\` to ask round ${next}. After step 1 the report is already read: later \`check\` / \`session next\` lines say "mark notes, then feedback", not "read the screenshots again". A request for a new feature or a change is handled the same way. Do not end your turn and do not ask the developer in chat.`
+        then: `The developer sent report ${round} (note fb${round}). 1) Read their words and open every screenshot file. If they gave the expected result, use it. 2) If there is more than one problem, add one note each: ${sessionBin()} note --id fb${round}-1 --text "..." --out ${quoted(out)}. 3) Fix the reported code and keep the rest of the behavior. 4) Run \`${check}\` until it says ok and follow the browser preview step for the new build. 5) Mark each fixed note: ${sessionBin()} note --id <id> --status fixed --out ${quoted(out)}. 6) Run \`${again}\` to ask round ${next}. After the new check, follow session next through preview and back to feedback. A request for a new feature or a change follows the same loop.`
       },
       {
         id: "good",
@@ -76,12 +82,23 @@ export function feedbackQuestion(out) {
 export async function runFeedback(out, { changed = "", skip = false, ask } = {}) {
   const session = readMerged(out);
   const check = session.steps.find((step) => step.id === "check");
-  if (skip) {
-    setStep(out, "try", "skipped", "Nobody was there to try it", { doing: "" });
-    return { ok: true, skipped: true, note: "The try step was skipped. The plugin was built and packaged but not run in the Adobe app." };
-  }
   if (!check || check.status !== "done") {
     return { ok: false, error: "The plugin has not passed check yet.", next: "Run the check command and fix what it lists. The try step comes after it is clean." };
+  }
+  if (previewPending(session)) {
+    return { ok: false, error: "The current build needs browser review.", next: "Run preview, inspect the captures, and record the review or the specific preview limitation before feedback." };
+  }
+  if (session.previewComments.some((comment) => !comment.reply)) {
+    return { ok: false, error: "Preview comments are still waiting for a reply.", next: "Run session comments, address the feedback, and verify the latest build before opening Adobe app feedback." };
+  }
+  if (pendingAdobeCheck(session)) {
+    return { ok: false, error: "The optional Adobe app test is awaiting a decision or result.", next: "Run adobe-check to resolve the optional test before opening manual feedback." };
+  }
+  const adobe = session.steps.find((step) => step.id === "adobe-check");
+  if (adobe?.status === "pending") setStep(out, "adobe-check", "skipped", "Continuing to manual Adobe app feedback");
+  if (skip) {
+    setStep(out, "try", "skipped", "Nobody was there to try it", { doing: "" });
+    return { ok: true, skipped: true, note: "Manual Adobe feedback was skipped.", adobeTest: session.hostCheck || null };
   }
   const last = session.asks.find((item) => item.id === "feedback");
   if (last?.status === "pending") return { ok: true, id: "feedback", already: true, next: "The question is already waiting. Run the wait command for it." };

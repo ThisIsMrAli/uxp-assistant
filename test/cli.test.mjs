@@ -33,7 +33,7 @@ test("a skill call with no description opens the interview instead of inventing 
   assert.equal(started.plan.name, "UXP Plugin");
   assert.equal(started.asked, "host");
   const ids = JSON.parse(fs.readFileSync(path.join(out, "questions.json"), "utf8")).map((item) => item.id);
-  for (const id of ["host", "goal", "name", "description", "runtime", "widgets", "design", "plan"]) {
+  for (const id of ["host", "goal", "name", "description", "framework", "runtime", "widgets", "design", "plan"]) {
     assert.ok(ids.includes(id), id);
   }
   assert.ok(ids.indexOf("goal") < ids.indexOf("plan"));
@@ -43,11 +43,11 @@ test("a skill call with no description opens the interview instead of inventing 
 test("start in chat mode names the plan question, not the mode question, and the plan card says what was read", async () => {
   const out = path.join(temp(), "s");
   const started = await run(["start", "--goal", QR, "--empty", temp(), "--mode", "chat", "--out", out]);
-  assert.equal(started.asked, "runtime");
+  assert.equal(started.asked, "framework");
   assert.equal(started.plan.host, "ppro");
   assert.equal(started.plan.name, "QR Codes");
   assert.match(started.card, /Premiere Pro panel "QR Codes"/);
-  assert.match(started.next, /ask --id runtime/);
+  assert.match(started.next, /ask --id framework/);
   assert.match(started.next, /AskQuestion/);
   assert.match(started.neverStop, /session next/);
 });
@@ -55,7 +55,7 @@ test("start in chat mode names the plan question, not the mode question, and the
 test("start --yes picks chat, answers the plan card with Build it, and goes straight to the docs", async () => {
   const out = path.join(temp(), "s");
   const started = await run(["start", "--goal", QR, "--empty", temp(), "--yes", "--out", out]);
-  assert.deepEqual(started.autoAnswered, ["mode=chat", "runtime=native", "widgets=spectrum", "design=match", "feat-output=both", "plan=build"]);
+  assert.deepEqual(started.autoAnswered, ["mode=chat", "framework=react", "runtime=native", "widgets=spectrum", "design=match", "feat-output=both", "plan=build"]);
   assert.equal(started.asked, null);
   assert.match(started.command, /skill\.mjs docs --out /);
   assert.equal(readMerged(out).mode, "chat");

@@ -54,6 +54,17 @@ export function prepareStarter(project, { framework, runtime = "native" } = {}) 
   done.push(...installCompat(project));
   done.push(...removeDemoLayout(project));
   done.push(...installPanelShell(project, { framework, runtime }));
+  if (framework === "vue" && runtime === "webview") {
+    const main = path.join(project, "src", "main.vue");
+    if (fs.existsSync(main)) {
+      const source = fs.readFileSync(main, "utf8");
+      if (source.includes("webviewInitHost") && /\bonMounted\(/.test(source)
+          && !/import\s*\{[^}]*\bonMounted\b[^}]*\}\s*from\s*["']vue["']/.test(source)) {
+        fs.writeFileSync(main, source.replace(/<script\b[^>]*>/, '$&\nimport { onMounted } from "vue";'));
+        done.push("src/main.vue: imported the Vue mount hook for the WebView bridge.");
+      }
+    }
+  }
   return done;
 }
 

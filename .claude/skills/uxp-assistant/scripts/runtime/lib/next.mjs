@@ -28,7 +28,10 @@ export function whenMet(when, session) {
 function fill(text, session, out) {
   const project = session.addon?.path || "";
   const check = `${session.steps.find((item) => item.id === "check")?.command || ""} --out ${quote(out)}`.trim();
-  return String(text || "").replaceAll("{out}", quote(out)).replaceAll("{project}", project).replaceAll("{check}", check);
+  const liveDraft = session.mode === "dashboard"
+    ? "Publish the first runnable panel early with `node scripts/skill.mjs preview --draft --out {out}`. Update progress, read queued `session comments`, and refresh the draft at each visible milestone. "
+    : "";
+  return String(text || "").replaceAll("{liveDraft}", liveDraft).replaceAll("{out}", quote(out)).replaceAll("{project}", project).replaceAll("{check}", check);
 }
 
 /**
@@ -57,7 +60,7 @@ export function nextAction(out, { dashboardUp = false } = {}) {
     };
   }
   if (session.mode === "dashboard" && !dashboardUp) {
-    return { action: "start-dashboard", command: `${dashCmd} start ${outArg}`, say: `The dashboard is not running. Run \`${dashCmd} start ${outArg}\`. Its output has the link for the developer. Then run \`${sessionCmd} next ${outArg}\` and do what it says. Do not write to the user. If start fails, run \`${sessionCmd} mode --set chat ${outArg}\` and continue in chat.` };
+    return { action: "start-dashboard", command: `${dashCmd} start ${outArg}`, say: `The dashboard is not running. Run \`${dashCmd} start ${outArg}\`. Its output has the link for the developer. Then run \`${sessionCmd} next ${outArg}\` and do what it says. Do not write to the user. If it fails, report the dashboard blocker and keep all questions on the dashboard unless the developer explicitly switches modes.` };
   }
 
   const pending = session.asks.find((ask) => ask.status === "pending");
@@ -77,6 +80,16 @@ export function nextAction(out, { dashboardUp = false } = {}) {
     }
   }
 
+  const previewComments = session.previewComments.filter((comment) => !comment.reply);
+  if (previewComments.length && session.steps.some((step) => step.id === "build" && step.status === "done")) {
+    const command = `${sessionCmd} comments ${outArg}`;
+    return {
+      action: "review-preview-comments",
+      command,
+      say: `Read the queued preview feedback with \`${command}\`. Incorporate in-scope changes and publish another draft. When a feature request needs a decision, publish a dashboard clarification with session ask --id clarify-<unique-id> --definition <question.json>, then wait for that card. Keep all questions and answers on the dashboard in dashboard mode. For each comment record the result or scope decision with \`${sessionCmd} comment --id <id> --reply "<response>" ${outArg}\`. After source changes, run check and review the new build before returning to Adobe feedback.`
+    };
+  }
+
   // An answer that opens another round (a bug report) comes before any step: the agent works on it, then asks again.
   const again = session.asks.find((ask) => ask.status === "answered" && ask.options.find((option) => option.id === ask.answer)?.repeat);
   if (again) {
@@ -85,6 +98,16 @@ export function nextAction(out, { dashboardUp = false } = {}) {
     const checkEnded = check?.endedAt ? Date.parse(check.endedAt) : 0;
     // After they fix and re-run check, do not reprint "read the screenshots". Say mark notes, then feedback.
     if (check?.status === "done" && answeredAt && checkEnded > answeredAt) {
+      const preview = session.steps.find((item) => item.id === "preview" && OPEN.has(item.status));
+      if (preview) {
+        const command = `${preview.command} ${outArg}`;
+        return { action: "preview", step: "preview", command, say: `${preview.say} Command: \`${command}\`` };
+      }
+      const adobe = session.steps.find((item) => item.id === "adobe-check" && OPEN.has(item.status));
+      if (adobe) {
+        const command = `${adobe.command} ${outArg}`;
+        return { action: adobe.id, step: adobe.id, command, say: `${adobe.say} Command: \`${command}\`` };
+      }
       const nextFeedback = `node scripts/skill.mjs feedback --changed "<one line: what you changed>" ${outArg}`;
       return {
         action: "fix-and-ask",

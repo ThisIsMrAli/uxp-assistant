@@ -1,6 +1,6 @@
 # Session
 
-The order is fixed: `start`, ask where to follow (`mode`), start the dashboard when that was chosen, the plan card, then `docs`, `build`, the plugin, `check`, the try loop (`feedback`), and `session done`. A session is not over until `node scripts/skill.mjs session done`. If you lose your place, `node scripts/skill.mjs session next` says what is next.
+Start with `start`, choose the `mode`, optionally start the dashboard, and confirm the plan. Then run `docs`, `build`, write the plugin, run `check`, review `preview`, resolve the optional `adobe-check`, and follow the `feedback` loop through `session done`. Use `node scripts/skill.mjs session next` to resume.
 
 `questions.json` starts with `mode`. Then, only when needed, `host` (the request named no Adobe app), then `plan`, then `tweak` (only after "Change something"). `ask --id <id>` prints the question; pass its `prompt` and each option's `id` and `label` to AskQuestion unchanged when the mode is chat. The first option is the suggestion and ends with `(Recommended)`.
 
@@ -21,7 +21,7 @@ If the dashboard cannot start, say why in one sentence and continue in chat.
 
 ## The try step
 
-After `check` is clean, `feedback` publishes the try card ([feedback.md](feedback.md)). The step is `waiting` while the card is open, `running` while you fix a report, and `done` only when the developer chooses "No more bugs". `--yes` and `feedback --skip` mark it `skipped`. `questions.json` does not list this card: `feedback` builds it for the round, so it is never asked before the plugin is built.
+After `check` is clean and the [browser preview](preview.md) is reviewed or explicitly skipped, `feedback` publishes the [try card](feedback.md). The step is `waiting` while the card is open, `running` while you fix a report, and `done` when the developer chooses "No more bugs". `--yes` and `feedback --skip` mark the Adobe app try step `skipped`.
 
 A card option can carry `repeat` (this answer opens another round, so the step stays open) and `then` (what to do next). `session next` prints `then` plus the developer's words and screenshot paths until you ask again.
 

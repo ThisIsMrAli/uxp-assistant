@@ -1,6 +1,8 @@
 import { planSummary } from "./scripts/lib/flow.mjs";
 import { makePlan } from "./scripts/lib/intent.mjs";
 import { planningQuestions } from "./scripts/lib/planning.mjs";
+import { previewStep } from "./scripts/lib/preview.mjs";
+import { adobeStep } from "./scripts/lib/adobe-check.mjs";
 import { BOLT_APPS } from "./scripts/lib/stack.mjs";
 
 /**
@@ -8,8 +10,8 @@ import { BOLT_APPS } from "./scripts/lib/stack.mjs";
  * This file says what the steps are, what runs in each, and the one card the developer sees.
  *
  * mode -> the questions the request did not answer -> the spec card, which the person must confirm
- * then docs, build, implement, check run without asking anything.
- * After check the developer tries the plugin in the Adobe app and sends bugs (words and screenshots) until there are none.
+ * then docs, build, implement, check, and browser preview run without questions.
+ * After preview the developer tries the plugin in the Adobe app and sends bugs until there are none.
  */
 export default {
   id: "uxp-assistant",
@@ -37,7 +39,7 @@ export default {
       id: "implement",
       label: "Write the plugin",
       hint: "The assistant writes the code from the brief.",
-      say: "Read {out}/BRIEF.md, then write the whole plugin in {project}/src. Use `node scripts/skill.mjs find <words>` before every host API call. Do not ask the developer anything. When the code is written, run `{check}`."
+      say: "Read {out}/BRIEF.md and build the first usable panel in {project}/src. {liveDraft}Use `node scripts/skill.mjs find <words>` before each host API call. Before handoff run `{check}`."
     },
     {
       id: "check",
@@ -46,6 +48,8 @@ export default {
       command: "node scripts/skill.mjs check",
       say: "Build, package, and check the plugin. Fix every error it lists, then run it again until it says ok."
     },
+    previewStep,
+    adobeStep,
     {
       id: "try",
       label: "Try it",
@@ -60,6 +64,7 @@ export default {
     goal: "planning",
     name: "planning",
     description: "planning",
+    framework: "planning",
     runtime: "planning",
     widgets: "planning",
     design: "planning",
@@ -70,7 +75,8 @@ export default {
     blockedGoal: "planning",
     plan: "plan",
     tweak: "plan",
-    feedback: "try"
+    feedback: "try",
+    "adobe-automation": "adobe-check"
   },
   prepare({ input, kind, project, goal, host, framework, name, id, runtime }) {
     const plan = makePlan({ goal, kind, input, project, flags: { host, framework, name, id, runtime } });
@@ -102,7 +108,7 @@ export default {
       kicker: "Before anything is created",
       prompt: planSummary(plan),
       options: [
-        { id: "build", label: "Build it (Recommended)", detail: "Saves the docs, builds the plugin, then asks you to try it in the Adobe app." },
+        { id: "build", label: "Build it (Recommended)", detail: "Saves the docs, builds the plugin, and reviews the browser preview before Adobe app testing." },
         { id: "change", label: "Change something", detail: "Say what to change: name, Adobe app, framework, permissions, or folder." },
         { id: "stop", label: "Stop", detail: "Ends the session. Nothing is created.", ends: true }
       ]

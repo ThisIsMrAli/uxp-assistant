@@ -18,8 +18,9 @@ import { pathToFileURL } from "node:url";
 import { loopbackJson } from "./lib/loopback.mjs";
 import { nextAction, reminder } from "./lib/next.mjs";
 import { dashboardBin, resolveOut, sessionBin } from "./lib/paths.mjs";
+import { recordCoverage, replyToComment } from "./lib/workbench.mjs";
 import {
-  addNote, addShot, answerFromChat, dashboardUp, finish, noteDelivered, noteFeedback, parseProgress, publishAsk, readMerged, readServer, readSession, setMode, setNoteStatus, setStep
+  addNote, addShot, answerFromChat, dashboardUp, finish, mutate, noteDelivered, noteFeedback, parseProgress, publishAsk, readMerged, readServer, readSession, setMode, setNoteStatus, setStep
 } from "./lib/session.mjs";
 
 const ranDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
@@ -44,6 +45,7 @@ export async function sessionCommand(argv, envOut) {
   if (command === "wait") return wait(out, args);
   if (command === "answer") {
     if (!args.id || args.value == null) throw new Error("Use --id and --value.");
+    if (args.id.startsWith("clarify-") && readSession(out).mode === "dashboard") throw new Error("Answer this clarification on the dashboard.");
     ensureAsk(out, args);
     const option = answerFromChat(out, args.id, args.value, { text: typeof args.text === "string" ? args.text : "", images: args.image || [] });
     const noted = noteFeedback(out, args.id);
@@ -51,6 +53,33 @@ export async function sessionCommand(argv, envOut) {
     return { ok: true, id: args.id, value: option.id, label: option.label, via: "chat", ...(noted ? { note: noted } : {}), ...(option.then ? { next: option.then } : {}) };
   }
   if (command === "note") return note(out, args);
+  if (command === "comments") {
+    const comments = readMerged(out).previewComments;
+    return { ok: true, comments: (args.all ? comments : comments.filter((comment) => !comment.reply))
+      .map((comment) => ({ ...comment, images: (comment.images || []).map((file) => path.join(out, file)) })) };
+  }
+  if (command === "comment") return { ok: true, comment: replyToComment(out, args.id, args.reply) };
+  if (command === "coverage") {
+    if (!args.id) return { ok: true, coverage: readMerged(out).previewCoverage || [] };
+    return { ok: true, item: recordCoverage(out, args) };
+  }
+  if (command === "findings") {
+    if (args.defer !== undefined) {
+      if (typeof args.defer !== "string" || !args.defer.trim()) throw new Error("Pass --defer with the measured behavior and why it should be checked in Adobe.");
+      mutate(out, (session) => {
+        const item = session.previewMeasured?.find((finding) => finding.id === args.id);
+        if (!item || !["open", "deferred"].includes(item.status)) throw new Error("Pass --id with an open measured issue.");
+        item.status = "deferred";
+        item.reason = args.defer.trim().slice(0, 1200);
+      });
+    }
+    const findings = readMerged(out).previewMeasured || [];
+    return { ok: true, findings: (args.all ? findings : findings.filter((item) => item.status === "open"))
+      .map((item) => ({ ...item,
+        occurrences: item.occurrences.map((hit) => ({ ...hit, shot: path.join(out, hit.shot) })),
+        ...(item.verification ? { verification: { ...item.verification, shot: path.join(out, item.verification.shot) } } : {})
+      })) };
+  }
   if (command === "done") {
     finish(out, args.summary, { stopped: Boolean(args.stopped) });
     return { ok: true, next: "The session is finished. Stop the dashboard if it is still up." };
@@ -70,7 +99,7 @@ export async function sessionCommand(argv, envOut) {
       answered: merged.asks.filter((item) => item.status === "answered").map((item) => `${item.id}=${item.answer}`)
     };
   }
-  throw new Error("Use mode, step, ask, wait, answer, next, done, or show.");
+  throw new Error("Use mode, step, ask, wait, answer, note, comments, comment, coverage, findings, next, done, or show.");
 }
 
 function note(out, args) {
@@ -81,7 +110,7 @@ function note(out, args) {
   if (!args.text || args.text === true) throw new Error("Use --text with what is wrong, or --id with --status.");
   let shot = "";
   if (typeof args.shot === "string") shot = addShot(out, { file: args.shot, label: args.screen || "Note", kind: "note" }).shot.file;
-  addNote(out, { text: args.text, id: typeof args.id === "string" ? args.id : undefined, screen: typeof args.screen === "string" ? args.screen : "", shot, severity: "error" });
+  addNote(out, { text: args.text, id: typeof args.id === "string" ? args.id : undefined, screen: typeof args.screen === "string" ? args.screen : "", shot, severity: "error", source: args.source === "preview" ? "preview" : undefined });
   const added = readSession(out).notes.at(-1);
   if (args.status) setNoteStatus(out, added.id, args.status);
   return { ok: true, id: added.id, status: args.status || "open" };
@@ -89,14 +118,26 @@ function note(out, args) {
 
 function ask(out, args) {
   if (!args.id) throw new Error("Use --id.");
-  const definition = definitionFor(out, args);
-  publishAsk(out, definition);
+  const clarification = args.id.startsWith("clarify-");
+  const current = readMerged(out);
+  const existing = clarification && current.asks.find((item) => item.id === args.id);
+  if (clarification && current.asks.some((item) => item.id !== args.id && item.status === "pending")) {
+    throw new Error("Resolve the current dashboard question before publishing another.");
+  }
+  const definition = existing || definitionFor(out, args);
+  if (!existing) publishAsk(out, definition);
   const session = readSession(out);
-  const channel = session.mode === "dashboard" && dashboardUp(out) ? "dashboard" : "chat";
+  if (existing?.status === "answered") {
+    return { ok: true, id: args.id, next: `Read the recorded answer with \`${sessionBin()} wait --id ${args.id} --out ${JSON.stringify(out)}\`.` };
+  }
+  const channel = session.mode === "dashboard" ? "dashboard" : "chat";
+  if (channel === "dashboard" && !dashboardUp(out)) {
+    return { ok: true, id: args.id, channel, fallback: "server-down",
+      next: `Restart the dashboard with \`${dashboardBin()} start --out ${JSON.stringify(out)}\`, then wait for this same card. Keep the question on the dashboard.` };
+  }
   if (channel === "dashboard") {
     return { ok: true, id: args.id, channel, next: `The question is on the dashboard. Do not write to the user. Run \`${sessionBin()} wait --id ${args.id}\` now, and run it again while status is pending.` };
   }
-  const fallback = session.mode === "dashboard";
   const question = {
     title: definition.title || definition.id,
     prompt: definition.prompt,
@@ -107,10 +148,7 @@ function ask(out, args) {
     id: args.id,
     channel,
     question,
-    fallback: fallback ? "server-down" : undefined,
-    next: fallback
-      ? `The dashboard is not running. Run \`${dashboardBin()} start --out ${out}\` once, then ask this question again. AskQuestion is the fallback only after that start fails.`
-      : definition.input === "text"
+    next: definition.input === "text"
         ? `Ask the developer this question in chat, then record their words: ${sessionBin()} answer --id ${args.id} --value "<their words>" --out ${out}`
         : definition.attach
           ? `Call AskQuestion with question.prompt and one option per question.options entry (same labels). If they choose "${(definition.options || []).find((option) => option.repeat)?.id || "bugs"}", ask them in chat what is wrong and to paste a screenshot, and wait for that reply: it is their input, so this is the one place you end your turn. You cannot copy a pasted image, so write what each screenshot shows into the text. Record it: ${sessionBin()} answer --id ${args.id} --value ${(definition.options || []).find((option) => option.repeat)?.id || "bugs"} --text "<their words and what each screenshot shows>" --out ${out}. If they choose the other option: ${sessionBin()} answer --id ${args.id} --value ${(definition.options || []).find((option) => !option.repeat)?.id || "good"} --out ${out}`

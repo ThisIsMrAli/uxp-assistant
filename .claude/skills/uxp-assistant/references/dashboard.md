@@ -27,7 +27,7 @@ node scripts/skill.mjs session show
 
 - `{"status":"answered","value":"...","via":"dashboard"}`. Act on `value`. A try card also carries `text` and `images` (absolute paths), and `next` says what to do with them.
 - `{"status":"pending"}`. Run the same `wait` again, immediately.
-- `{"status":"server-down"}`. Run `node scripts/skill.mjs dashboard start --no-open` once. If that fails, `mode --set chat`, call AskQuestion, and record it with `answer`. This is the only dashboard-mode path that uses AskQuestion.
+- `{"status":"server-down"}`. Run `node scripts/skill.mjs dashboard start --no-open` once. Keep the same session and pending card. If restart fails, report the blocker and retain dashboard mode unless the developer explicitly chooses chat.
 - `{"status":"missing"}`. You waited on an id you never published.
 
 Do not write to the user between `ask` and `wait`. Do not end your turn while `status` is `pending`.
@@ -43,3 +43,16 @@ Do not write to the user between `ask` and `wait`. Do not end your turn while `s
 - Files are served only from the session folder, and only `report.md` and images in `shots/`.
 - `server.json` is mode `0600`.
 - The server stops itself after 45 minutes with no request.
+
+## Live workbench
+
+After plan approval, the dashboard shows the current step, an interactive plugin draft, feedback, and the review checklist. The assistant publishes early with `preview --draft`, updates progress and drafts at visible milestones, and uses `session comments` and `session comment` to follow up while it works. Each comment stays associated with the preview version it described. `session coverage` and `session note --source preview` show checks, detected issues, and fixes.
+
+Preview revisions use a random document-only URL inside the dashboard. The sandboxed frame has an opaque origin and restrictive content policy, and its URL carries no dashboard token. Comment submission uses the same token and Origin validation as other dashboard POST requests.
+
+
+## Clarify a feature request
+
+When a comment, screenshot, or other request needs a decision, write a question JSON file in the session directory. Give it a unique ID starting with `clarify-`, such as `clarify-caption-formats`. Include `title`, `prompt`, and `options` with an `id` and `label` for each choice. For free text use `"input": "text"` and `"options": []`.
+
+Run `session ask --id <clarify-id> --definition <question.json> --out <session>`, then `session wait --id <clarify-id> --out <session>`. The card accepts the developer's answer on the dashboard. After restart, run `session next` or wait for the same ID. Read the answer, implement the selected scope, and reply to the original comment with what changed. For new questions, give each card its own ID. Native application permission prompts still use their app's permission flow.

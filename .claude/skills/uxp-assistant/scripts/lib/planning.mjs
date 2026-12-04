@@ -1,4 +1,5 @@
 import { deriveId, deriveName, folderIsEmpty, isBlankGoal, statedRuntime, statedWidgets } from "./intent.mjs";
+import { FRAMEWORKS } from "./stack.mjs";
 
 /**
  * What the sentence did not decide. Questions for these are asked before the confirm card.
@@ -88,10 +89,19 @@ export function planningQuestions(plan) {
       options: []
     });
   }
+  if (plan.kind !== "existing" && !plan.frameworkSpecified) {
+    questions.push({
+      id: "framework",
+      title: "Choose the UI framework",
+      kicker: "Implementation",
+      prompt: "Choose how to build the panel. The next choice controls where it renders inside Adobe.",
+      options: FRAMEWORKS.map((item) => ({ ...item, label: item.id === "react" ? `${item.label} (Recommended)` : item.label }))
+    });
+  }
   if (!plan.runtime) {
     questions.push({
       id: "runtime",
-      title: "Panel UI",
+      title: "Where should the panel render?",
       kicker: "How it is drawn",
       prompt: "Native UXP draws the panel with the host's own HTML. A WebView loads a browser page inside the panel, which starts extra processes. Use it only when the UI cannot be built as UXP HTML.",
       options: [

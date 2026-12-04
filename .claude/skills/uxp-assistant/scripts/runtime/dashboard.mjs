@@ -71,7 +71,7 @@ async function start() {
 }
 
 function report(out, info, reused) {
-  const opened = args.noOpen || process.env.SKILL_NO_OPEN ? false : openBrowser(info.url);
+  const opened = args.noOpen || process.env.SKILL_NO_OPEN ? false : openBrowser(info.url, out);
   process.stdout.write(`${JSON.stringify({ ok: true, reused, url: info.url, port: info.port, pid: info.pid, opened, out, next: `The dashboard is up. Write nothing to the user. Run \`${sessionBin()} next\` and do what it says.` }, null, 2)}\n`);
 }
 
@@ -150,27 +150,25 @@ async function until(probe, ms) {
   return probe() || null;
 }
 
-/** Chrome first, because that is what the user asked for. The default browser is the fallback. */
-function openBrowser(url) {
-  if (process.platform === "darwin") {
-    if (spawnSync("open", ["-a", "Google Chrome", url], { stdio: "ignore" }).status === 0) return "chrome";
-    return spawnSync("open", [url], { stdio: "ignore" }).status === 0 ? "default" : false;
-  }
-  if (process.platform === "win32") {
-    if (spawnSync("cmd", ["/c", "start", "", "chrome", url], { stdio: "ignore", windowsHide: true }).status === 0) return "chrome";
-    return spawnSync("cmd", ["/c", "start", "", url], { stdio: "ignore", windowsHide: true }).status === 0 ? "default" : false;
-  }
-  for (const bin of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]) {
-    if (spawnSync("which", [bin], { stdio: "ignore" }).status === 0) {
-      spawn(bin, [url], { detached: true, stdio: "ignore" }).unref();
-      return "chrome";
-    }
-  }
-  if (spawnSync("which", ["xdg-open"], { stdio: "ignore" }).status === 0) {
-    spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
-    return "default";
-  }
-  return false;
+/** Open a dedicated profile so the user's installed extensions stay out of the preview. */
+function openBrowser(url, out) {
+  const chrome = process.platform === "darwin"
+    ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", path.join(process.env.HOME || "", "Applications/Google Chrome.app/Contents/MacOS/Google Chrome")]
+    : process.platform === "win32"
+      ? [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
+        .filter(Boolean).map((root) => path.join(root, "Google", "Chrome", "Application", "chrome.exe"))
+      : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+  const executable = chrome.find((bin) => path.isAbsolute(bin)
+    ? fs.existsSync(bin)
+    : spawnSync("which", [bin], { stdio: "ignore" }).status === 0);
+  if (!executable) return false;
+  const browser = spawn(executable, [
+    `--user-data-dir=${path.join(out, "dashboard-browser")}`,
+    "--disable-extensions", "--no-first-run", "--no-default-browser-check", url
+  ], { detached: true, stdio: "ignore", windowsHide: true });
+  browser.on("error", () => {});
+  browser.unref();
+  return browser.pid ? "chrome" : false;
 }
 
 function tail(file) {

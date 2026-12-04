@@ -9,6 +9,7 @@
  *   find     search the saved docs                           (find <words> [--host ppro])
  *   build    create the project                              (flags override the plan: --name --id --host --framework)
  *   check    build, package, and read the code against the docs
+ *   preview  capture the built panel, then record visual review before Adobe app testing
  *   feedback publish the "try it" card; the developer sends bugs (words, screenshots) until there are none
  *            [--changed "<what you changed>"] [--skip when no person is there]
  *   install  --into <folder>
@@ -22,6 +23,8 @@ import { docsDir, planSummary, projectPath, resolvePlan, runBuild, runCheck, run
 import { isBlankGoal } from "./lib/intent.mjs";
 import { runFeedback } from "./lib/feedback.mjs";
 import { findInLibrary, hostKey } from "./lib/library.mjs";
+import { runPreview } from "./lib/preview.mjs";
+import { runAdobeCheck } from "./lib/adobe-check.mjs";
 import * as api from "./runtime/api.mjs";
 import { nextAction, reminder } from "./runtime/lib/next.mjs";
 import { homeDir, resolveOut } from "./runtime/lib/paths.mjs";
@@ -32,7 +35,7 @@ const bins = {
   sessionBin: "node scripts/skill.mjs session",
   dashboardBin: "node scripts/skill.mjs dashboard"
 };
-const COMMANDS = "start, session, dashboard, docs, find, build, check, feedback, or install";
+const COMMANDS = "start, session, dashboard, docs, find, build, check, preview, adobe-check, feedback, or install";
 
 const ranDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (ranDirectly) {
@@ -84,11 +87,24 @@ export async function run(argv) {
     applyEnv();
     return withNext(out, await runCheck(out, { overrides: overrides(args) }));
   }
+  if (command === "preview") {
+    const out = outFor(args);
+    if ([args.approve, args.skip, args.draft].filter(Boolean).length > 1) throw new Error("Choose one of --draft, --approve, or --skip.");
+    for (const key of ["reason", "playground", "manifest", "chromium", "walk", "sizes"]) {
+      if (args[key] === true) throw new Error(`Pass a value for --${key}.`);
+    }
+    return withNext(out, await runPreview(out, args));
+  }
   if (command === "feedback") {
     const out = outFor(args);
     applyEnv();
     const ask = (file) => api.session(["ask", "--id", "feedback", "--definition", file, "--out", out], { ...bins, out });
     return withNext(out, await runFeedback(out, { changed: typeof args.changed === "string" ? args.changed : "", skip: Boolean(args.skip), ask }));
+  }
+  if (command === "adobe-check") {
+    const out = outFor(args);
+    const ask = (file, id) => api.session(["ask", "--id", id, "--definition", file, "--out", out], { ...bins, out });
+    return withNext(out, await runAdobeCheck(out, { ...args, ask }));
   }
   if (command === "install") return installInto(args.into);
   throw new Error(`Use ${COMMANDS}.`);
@@ -148,6 +164,7 @@ async function start(args) {
     auto.push("mode=chat");
     // Nobody is there to load it in the Adobe app, so the try step has no one to ask.
     setStep(out, "try", "skipped", "Not asked: this run had no one to try it");
+    setStep(out, "adobe-check", "skipped", "Automatic test requires a developer to approve it");
     const questions = JSON.parse(fs.readFileSync(path.join(out, "questions.json"), "utf8"));
     for (const question of questions) {
       if (question.id === "mode" || question.id === "tweak" || question.id === "host" || question.when) continue;
@@ -164,9 +181,9 @@ async function start(args) {
   return {
     ...result,
     asked: action.ask || null,
-    ...(auto.length ? { autoAnswered: auto, assumptions: `${settled.runtime === "webview" ? "WebView" : "Native UXP"}, Spectrum, and a host-matching look were chosen because nobody was there to answer.` } : {}),
+    ...(auto.length ? { autoAnswered: auto, assumptions: `Defaults were used for unanswered choices: ${auto.join(", ")}.` } : {}),
     out,
-    plan: { host: settled.host || "(ask)", name: settled.name, id: settled.id, framework: settled.framework, runtime: settled.runtime || "(ask)", widgets: settled.widgets || "(ask)", permissions: settled.permissions, folder: settled.kind === "existing" ? settled.project : projectPath(settled) },
+    plan: { host: settled.host || "(ask)", name: settled.name, id: settled.id, framework: settled.frameworkSpecified === false ? "(ask)" : settled.framework, runtime: settled.runtime || "(ask)", widgets: settled.widgets || "(ask)", permissions: settled.permissions, folder: settled.kind === "existing" ? settled.project : projectPath(settled) },
     card: planSummary(settled),
     next: action.say,
     ...(action.command ? { command: action.command } : {}),
@@ -228,6 +245,7 @@ function slug(text) {
 
 function assumedAnswer(question, goal, plan) {
   if (question.id === "plan") return "build";
+  if (question.id === "framework") return "react";
   if (question.id === "runtime") return "native";
   if (question.id === "widgets") return "spectrum";
   if (question.id === "design") return "match";

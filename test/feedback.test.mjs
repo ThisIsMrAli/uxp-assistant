@@ -11,7 +11,9 @@ import { session, start } from "../.claude/skills/uxp-assistant/scripts/runtime/
 import { createDashboardServer } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/server.mjs";
 import { nextAction } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/next.mjs";
 import { assetsDir } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/paths.mjs";
-import { publishAsk, readMerged, setStep } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/session.mjs";
+import { mutate, publishAsk, readMerged, setStep } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/session.mjs";
+import { publishLivePreview } from "../.claude/skills/uxp-assistant/scripts/runtime/lib/workbench.mjs";
+import { syncLayoutReview } from "../.claude/skills/uxp-assistant/scripts/lib/layout-review.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const extensionPath = path.join(root, ".claude/skills/uxp-assistant/extension.mjs");
@@ -33,33 +35,45 @@ async function checked(mode = "chat") {
   const ctx = { extensionPath, out, ...bins };
   await start({ ...ctx, input: temp(), kind: "empty", extra: { goal: QR } });
   await session(["mode", "--set", mode, "--out", out], ctx);
-  for (const [id, value] of [["runtime", "native"], ["widgets", "spectrum"], ["design", "match"], ["feat-output", "both"], ["plan", "build"]]) {
+  for (const [id, value] of [["framework", "react"], ["runtime", "native"], ["widgets", "spectrum"], ["design", "match"], ["feat-output", "both"], ["plan", "build"]]) {
     await session(["ask", "--id", id, "--out", out], ctx);
     await session(["answer", "--id", id, "--value", value, "--out", out], ctx);
   }
-  for (const step of ["docs", "build", "implement", "check"]) setStep(out, step, "done", "ok");
+  for (const step of ["docs", "build", "implement", "check", "preview"]) setStep(out, step, "done", "ok");
+  setStep(out, "adobe-check", "skipped", "Optional app testing unavailable in fixture");
   fs.writeFileSync(path.join(out, "load.txt"), "Open UXP Developer Tool, choose Add Plugin, select /p/dist/manifest.json, then Load.\n");
   return { out, ctx };
 }
 
 const askFeedback = (out, ctx, changed = "") => runFeedback(out, { changed, ask: (file) => session(["ask", "--id", "feedback", "--definition", file, "--out", out], ctx) });
 
-test("the try step comes after check and before done, and refuses to start before the plugin is clean", async () => {
+test("the try step comes after check and preview, and refuses to start until both are resolved", async () => {
   const { out, ctx } = await checked();
-  assert.deepEqual(readMerged(out).steps.map((step) => step.id).slice(-3), ["check", "try", "done"]);
+  assert.deepEqual(readMerged(out).steps.map((step) => step.id).slice(-5), ["check", "preview", "adobe-check", "try", "done"]);
   assert.equal(nextAction(out).action, "try");
   assert.match(nextAction(out).command, /skill\.mjs feedback/);
   setStep(out, "check", "running", "fixing");
   const early = await askFeedback(out, ctx);
   assert.equal(early.ok, false);
   assert.match(early.error, /check/);
+  setStep(out, "check", "done", "checked");
+  setStep(out, "preview", "pending", "new build");
+  assert.equal(nextAction(out).action, "preview");
+  assert.match((await askFeedback(out, ctx)).error, /browser review/);
+  await assert.rejects(run(["preview", "--approve", "--reason", "Viewed panel", "--out", out]), /Capture a clean preview/);
+  const unavailable = await run(["preview", "--playground", path.join(temp(), "missing"), "--out", out]);
+  assert.equal(unavailable.ok, false);
+  assert.match(unavailable.errors[0], /No built UXP Playground checkout/);
+  assert.equal(nextAction(out).action, "preview");
+  await run(["preview", "--skip", "--reason", "Playground is unavailable on this machine", "--out", out]);
+  assert.equal(nextAction(out).action, "try");
 });
 
 test("round one says how to load it, takes words and screenshots, and ends only on the developer's word", async () => {
   const { out, ctx } = await checked();
   const published = await askFeedback(out, ctx);
   assert.equal(published.round, 1);
-  assert.match(published.question.prompt, /Nobody has run it in Premiere Pro/);
+  assert.match(published.question.prompt, /test this build in Premiere Pro/);
   assert.match(published.question.prompt, /Add Plugin/);
   const card = readMerged(out).asks.find((item) => item.id === "feedback");
   assert.equal(card.attach, true);
@@ -135,6 +149,8 @@ test("start --yes has no one to try it, so the try step is skipped and the run s
   }
   assert.equal(readMerged(out).steps.find((step) => step.id === "try").status, "skipped");
   for (const step of ["docs", "build", "implement", "check"]) setStep(out, step, "done", "ok");
+  assert.equal(nextAction(out).action, "preview");
+  await run(["preview", "--skip", "--reason", "Playground unavailable", "--out", out]);
   assert.equal(nextAction(out).action, "finish");
 });
 
@@ -147,21 +163,22 @@ test("feedback --skip ends the step for a run with no person", async () => {
 
 // ---- the dashboard endpoint --------------------------------------------------------------
 
-async function served() {
+async function served({ feedback = true } = {}) {
   const { out, ctx } = await checked("dashboard");
-  publishAsk(out, feedbackQuestion(out));
+  if (feedback) publishAsk(out, feedbackQuestion(out));
   const dash = createDashboardServer({ out, assets: assetsDir });
   const { port, token } = await dash.listen(0);
-  const call = (method, pathname, body, { origin = `http://127.0.0.1:${port}`, host = `127.0.0.1:${port}` } = {}) => new Promise((resolve, reject) => {
+  const call = (method, pathname, body, { origin = `http://127.0.0.1:${port}`, host = `127.0.0.1:${port}`, headers = {}, withToken = true } = {}) => new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
-    const req = http.request({ host: "127.0.0.1", port, method, path: `${pathname}${pathname.includes("?") ? "&" : "?"}t=${token}`, headers: { host, ...(origin && method === "POST" ? { origin } : {}), ...(data ? { "content-type": "application/json", "content-length": data.length } : {}) } }, (res) => {
+    const url = withToken ? `${pathname}${pathname.includes("?") ? "&" : "?"}t=${token}` : pathname;
+    const req = http.request({ host: "127.0.0.1", port, method, path: url, headers: { host, ...(origin && method === "POST" ? { origin } : {}), ...(data ? { "content-type": "application/json", "content-length": data.length } : {}), ...headers } }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {
         const raw = Buffer.concat(chunks);
         let json = null;
         try { json = JSON.parse(raw.toString("utf8")); } catch { /* an image, not JSON */ }
-        resolve({ status: res.statusCode, json, raw, type: res.headers["content-type"] });
+        resolve({ status: res.statusCode, json, raw, type: res.headers["content-type"], csp: res.headers["content-security-policy"] });
       });
     });
     req.on("error", reject);
@@ -198,6 +215,83 @@ test("the dashboard saves screenshots under shots/, serves them back, and gives 
   } finally {
     await dash.close();
   }
+});
+
+test("live comments persist across revisions, reject cross-origin writes, and retain agent replies", async () => {
+  const { out, ctx, dash, call } = await served({ feedback: false });
+  try {
+    const panel = { panel: "main", label: "Main", width: 360, height: 440, narrowWidth: 260, narrowHeight: 350, draft: true };
+    const first = publishLivePreview(out, "<p>First draft</p>", panel);
+    const second = publishLivePreview(out, "<p>Settings</p>", { ...panel, panel: "settings", label: "Settings" }, first.id);
+    assert.equal(second.revision, first.revision);
+    assert.equal(second.panels.length, 2);
+    const route = `/live-preview/${first.id}`;
+    assert.equal((await call("GET", route)).status, 403);
+    const frame = await call("GET", route, undefined, {
+      withToken: false, headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" }
+    });
+    assert.equal(frame.status, 200);
+    assert.equal(frame.raw.toString(), "<p>First draft</p>");
+    assert.match(frame.csp, /sandbox allow-scripts/);
+    publishLivePreview(out, "<p>Next build</p>", { ...panel, draft: false });
+    const comment = { id: "d3170f02-f5a9-4aba-971a-6cda3e4bc72f", kind: "polish", text: "Shorten the label.", preview: first.id, revision: first.revision, theme: "dark", size: "custom", width: 310, height: 460, panel: "Main", images: [{ data: png64 }] };
+    assert.equal((await call("POST", "/api/preview-feedback", comment, { origin: "http://example.com" })).status, 403);
+    assert.equal((await call("POST", "/api/preview-feedback", comment, { withToken: false })).status, 401);
+    assert.equal((await call("POST", "/api/preview-feedback", comment)).status, 201);
+    assert.equal((await call("POST", "/api/preview-feedback", comment)).status, 200);
+    assert.equal(nextAction(out, { dashboardUp: true }).action, "review-preview-comments");
+    const [queued] = (await session(["comments", "--out", out], ctx)).comments;
+    assert.equal(queued.width, 310);
+    assert.equal(queued.height, 460);
+    assert.ok(fs.readFileSync(queued.images[0]).equals(PNG));
+    assert.equal((await askFeedback(out, ctx)).ok, false);
+    await session(["comment", "--id", comment.id, "--reply", "Shortened and retested.", "--out", out], ctx);
+    assert.equal((await session(["comments", "--out", out], ctx)).comments.length, 0);
+    const snapshot = await call("GET", "/api/state");
+    assert.equal(snapshot.json.session.previewComments[0].revision, first.revision);
+    assert.equal(snapshot.json.session.previewComments[0].reply.text, "Shortened and retested.");
+  } finally {
+    await dash.close();
+  }
+});
+
+test("a measured issue stays open until the same panel state and viewport are retested", async () => {
+  const { out, ctx } = await checked();
+  const shot = path.join(temp(), "marked.png");
+  fs.writeFileSync(shot, PNG);
+  const screen = { panel: "settings", state: "confirm", screen: "Settings · Confirm", scope: "settings/confirm/dark/320",
+    capture: shot, findings: [{ code: "clipped-control", selector: "#save", message: "Save is clipped." }] };
+  const [first] = syncLayoutReview(out, [screen]);
+  assert.equal(first.status, "open");
+  assert.equal(first.occurrences[0].number, 1);
+  const other = { ...screen, scope: "settings/confirm/light/320", findings: [] };
+  assert.equal(syncLayoutReview(out, [other])[0].status, "open");
+  assert.equal(syncLayoutReview(out, [{ ...screen, findings: [] }])[0].status, "fixed");
+  const { findings } = await session(["findings", "--all", "--out", out], ctx);
+  assert.equal(findings[0].status, "fixed");
+  assert.ok(fs.existsSync(findings[0].occurrences[0].shot));
+});
+
+test("optional Adobe test requires consent and blocked results return to manual feedback", async () => {
+  const { out, ctx } = await checked();
+  const runHost = (...args) => run(["adobe-check", ...args, "--out", out]);
+  await assert.rejects(runHost("--result", "verified", "--evidence", "Fake result"), /must opt in/);
+  const project = temp();
+  fs.writeFileSync(path.join(project, "manifest.json"), "{}");
+  mutate(out, (draft) => { draft.addon.path = project; });
+  const offer = await runHost("--capability", "available", "--agent", "Codex");
+  assert.match(offer.question.prompt, /two app consent cards/);
+  await session(["answer", "--id", "adobe-automation", "--value", "automatic", "--out", out], ctx);
+  const udt = await runHost();
+  assert.match(udt.question.title, /UXP Developer Tools/);
+  await assert.rejects(runHost("--result", "verified", "--evidence", "Too early"), /Both app consent/);
+  await session(["answer", "--id", udt.id, "--value", "approve", "--out", out], ctx);
+  const host = await runHost();
+  assert.match(host.question.title, /Premiere Pro/);
+  await session(["answer", "--id", host.id, "--value", "approve", "--out", out], ctx);
+  assert.equal((await runHost()).consent, true);
+  assert.equal((await runHost("--result", "blocked", "--evidence", "The native tool denied access.")).hostExecuted, false);
+  assert.equal(nextAction(out).action, "try");
 });
 
 test("the endpoint refuses a report with nothing in it, a file that is not an image, too many, and a cross-site post", async () => {
@@ -266,6 +360,10 @@ test("after a report is fixed and check runs again, next says mark notes then fe
   assert.ok(answeredAt);
   await new Promise((resolve) => setTimeout(resolve, 20));
   setStep(out, "check", "done", "Built and clean");
+  setStep(out, "preview", "pending", "Review the rebuilt panel");
+  assert.equal(nextAction(out).action, "preview");
+  assert.match((await askFeedback(out, ctx)).error, /browser review/);
+  setStep(out, "preview", "done", "Reviewed rebuild");
   const action = nextAction(out);
   assert.equal(action.action, "fix-and-ask", action.say);
   assert.match(action.say, /already read/);
@@ -274,3 +372,22 @@ test("after a report is fixed and check runs again, next says mark notes then fe
   assert.doesNotMatch(action.say, /Screenshots to read/);
 });
 
+
+test("feature clarification keeps its dashboard card and leaves implementation running", async () => {
+  const { out, ctx, dash, call } = await served({ feedback: false });
+  try {
+    setStep(out, "implement", "running", "Building the requested feature");
+    const id = "clarify-export-scope";
+    const ask = ["ask", "--id", id, "--prompt", "Which format should we add?", "--option", "xml:Add XML", "--option", "srt:Keep SRT", "--out", out];
+    await session(ask, ctx);
+    const nonce = readMerged(out).asks.find((item) => item.id === id).nonce;
+    await session(ask, ctx);
+    assert.equal(readMerged(out).asks.find((item) => item.id === id).nonce, nonce);
+    await assert.rejects(session(["answer", "--id", id, "--value", "srt", "--out", out], ctx), /on the dashboard/);
+    assert.equal((await call("POST", "/api/answer", { id, value: "xml" })).status, 200);
+    assert.equal((await call("GET", `/api/wait?id=${id}`)).json.value, "xml");
+    assert.equal(readMerged(out).steps.find((item) => item.id === "implement").status, "running");
+  } finally {
+    await dash.close();
+  }
+});

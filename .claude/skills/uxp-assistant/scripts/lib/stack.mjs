@@ -10,6 +10,15 @@ export const BOLT_FRAMEWORKS = [
   { id: "vue", label: "Vue", acceptanceTested: false },
   { id: "svelte", label: "Svelte", acceptanceTested: false }
 ];
+export const FRAMEWORKS = [
+  { id: "react", label: "Bolt UXP with React", detail: "React with the Bolt build and packaging tools." },
+  { id: "native", label: "Native HTML and JavaScript", detail: "Plain HTML, CSS, and JavaScript with no UI framework." },
+  { id: "native-ts", label: "Native HTML and TypeScript", detail: "A typed panel with no UI framework." },
+  { id: "vue", label: "Bolt UXP with Vue", detail: "Vue single-file components and the Bolt build tools." },
+  { id: "svelte", label: "Bolt UXP with Svelte", detail: "Svelte components and the Bolt build tools." }
+];
+
+export const frameworkFree = (id) => id === "native" || id === "native-ts";
 
 export const BOLT_APPS = [
   { id: "phxs", label: "Photoshop", manifestApp: "PS", starterMinVersion: "24.2.0", beta: false, acceptanceTested: true },

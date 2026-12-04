@@ -3,16 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { auditProject, authoredFiles, changedSinceBaseline, snapshotSource, testFiles } from "./audit.mjs";
-import { applyAnswers, detectHost, folderIsEmpty, hostLabel, namedPermissions, slugify } from "./intent.mjs";
+import { applyAnswers, detectHost, folderIsEmpty, hostLabel, namedPermissions, slugify, statedFramework } from "./intent.mjs";
 import { buildLibrary, findInLibrary, HOSTS, libraryFiles } from "./library.mjs";
 import { runPackage } from "./package-project.mjs";
 import { narrowRequiredPermissions } from "./permissions.mjs";
 import { designSection } from "./design.mjs";
 import { applyPlanning, blockedGoalQuestion, blockedQuestion, buildWays, featureLines, goalIsThin, hardBlocks, panelGuide, spectrumGuide } from "./planning.mjs";
 import { patchReactBundles, prepareStarter } from "./starter.mjs";
-import { BOLT_FRAMEWORKS, findApp } from "./stack.mjs";
+import { FRAMEWORKS, findApp, frameworkFree } from "./stack.mjs";
+import { prepareFrameworkFree } from "./framework-free.mjs";
 import { typecheck } from "./typecheck.mjs";
-import { addNote, mutate, readMerged, recordDocs, setNoteStatus, setStep } from "../runtime/lib/session.mjs";
+import { pluginManifest, previewStep } from "./preview.mjs";
+import { addNote, emptySession, mutate, readMerged, recordDocs, setNoteStatus, setStep } from "../runtime/lib/session.mjs";
 
 /**
  * The three commands that do the work: docs, build, check.
@@ -51,8 +53,8 @@ export function parseTweak(text, plan) {
   const changes = {};
   const host = detectHost(value);
   if (host) changes.host = host;
-  const framework = (value.match(/\b(react|vue|svelte)\b/i) || [])[1];
-  if (framework) changes.framework = framework.toLowerCase();
+  const framework = statedFramework(value);
+  if (framework) changes.framework = framework;
   if (/\bweb\s?view\b/i.test(value)) changes.runtime = "webview";
   const quoted = value.match(/["“']([^"”']{2,60})["”']/);
   const called = value.match(/\b(?:called|named|name it|name:|rename (?:it )?(?:to)?)\s+([A-Za-z0-9][A-Za-z0-9 _-]{1,40}?)(?=$|[,.;]|\s+(?:and|with|use|using|for|in|needs?)\b)/i);
@@ -78,6 +80,10 @@ export function resolvePlan(out, overrides = {}) {
   const answers = answersOf(out);
   let plan = { ...base };
   plan = applyPlanning(plan, answers);
+  if (answers.framework && plan.frameworkChoiceApplied !== answers.framework) {
+    plan = applyAnswers(plan, { framework: answers.framework });
+    plan.frameworkChoiceApplied = answers.framework;
+  }
   if (answers.host) plan = applyAnswers(plan, { host: answers.host });
   if (answers.tweak && plan.tweakApplied !== answers.tweak) {
     const changes = parseTweak(answers.tweak, plan);
@@ -127,13 +133,14 @@ export function planSummary(plan) {
     ...featureLines(plan),
     `Permissions: ${permissions}`,
     plan.kind === "existing" ? "" : `Folder: ${projectPath(plan)}${plan.inPlace ? " (this folder, not a subfolder)" : ""}`,
-    `Steps after you confirm: save Adobe's current ${hostLabel(plan.host)} docs, ${plan.kind === "existing" ? "read the project" : "scaffold the project"}, write the plugin, build and package it.`
+    `Steps after you confirm: save Adobe's current ${hostLabel(plan.host)} docs, ${plan.kind === "existing" ? "read the project" : "scaffold the project"}, write the plugin, build and package it, then review it in UXP Playground before Adobe app testing.`
   ].filter(Boolean).join("\n");
 }
 
 function stackLabel(plan) {
-  const framework = BOLT_FRAMEWORKS.find((item) => item.id === plan.framework)?.label || plan.framework;
-  return `${framework}, ${plan.runtime === "webview" ? "WebView" : "native"} panel (create-bolt-uxp 1.3.27)`;
+  const framework = FRAMEWORKS.find((item) => item.id === plan.framework)?.label || plan.framework;
+  const label = plan.frameworkSpecified === false ? "UI framework to be selected" : framework;
+  return `${label}, ${plan.runtime === "webview" ? "WebView" : "native"} panel (Bolt build tools)`;
 }
 
 /* ---------------------------------------------------------------- docs */
@@ -270,6 +277,7 @@ export async function runBuild(out, { overrides = {}, scaffoldImpl, installImpl,
   }
   if (goalIsThin(plan.goal)) throw new Error("The request does not say what the plugin should do. Wait for the goal answer. Do not invent one.");
   if (!plan.host) throw new Error("The Adobe app is not known. Run docs with --host first.");
+  if (plan.kind !== "existing" && plan.frameworkSpecified === false) throw new Error("Choose a framework before scaffolding the project.");
   const activity = (text) => {
     setStep(out, "build", "running", undefined, { doing: text, silent: true });
     if (typeof onActivity === "function") onActivity(text);
@@ -299,7 +307,7 @@ export async function runBuild(out, { overrides = {}, scaffoldImpl, installImpl,
           folderName: place.folderName,
           displayName: plan.name,
           id: plan.id,
-          framework: plan.framework,
+          framework: frameworkFree(plan.framework) ? "react" : plan.framework,
           app: plan.host,
           installDeps: false,
           webview: plan.runtime === "webview",
@@ -315,6 +323,7 @@ export async function runBuild(out, { overrides = {}, scaffoldImpl, installImpl,
         steps.push(`Narrowed requiredPermissions to ${narrowed.kept.length ? narrowed.kept.join(", ") : "none"} (the starter asks for full file access, network, clipboard, and a WebView).`);
       }
     }
+    if (frameworkFree(plan.framework)) steps.push(...prepareFrameworkFree(project, plan));
     steps.push(...prepareStarter(project, { framework: plan.framework, runtime: plan.runtime || "native" }));
     if (!fs.existsSync(path.join(project, "node_modules"))) {
       activity("Installing the project's dependencies");
@@ -569,9 +578,9 @@ export function writeBrief(out, plan, project) {
     "1. Read the files under \"Read first\", then the pages under \"Read when it applies\". They are Adobe's current pages, not memory.",
     "2. For every host API you are about to call, run `node scripts/skill.mjs find <words>` and read the hit. Copy names from the docs or from the types file; never guess one.",
     `3. Write the plugin in ${path.join(project, "src")}. Keep the starter's files and structure. Put logic that needs no host (math, parsing, encoding) in its own module, such as src/lib/<name>.ts, with <name>.test.ts beside it that imports it with the .ts extension. Add the script \`"test": "node --test \\"src/**/*.test.ts\\""\` to package.json (Node 22.18 or newer runs TypeScript directly).`,
-    "4. Lay out the panel using the Panel UI section below. The starter's demo CSS is not the design. Follow the limits below.",
+    "4. Implement the real panel shell and first usable flow using Panel UI below. Publish it early with preview --draft in dashboard mode. Keep publishing visible changes while reading queued comments. Inventory every screen, tab, control state, and flow for browser review.",
     "5. Run `node scripts/skill.mjs check`. It builds, packages, type checks the files you wrote, runs the tests, and reads the code against the docs. Fix everything it names and run it again until it says ok.",
-    "6. When `check` says ok, run `node scripts/skill.mjs session next` and do what it says. The next step is the try card: the developer loads the plugin in the Adobe app and sends bugs. You do not end the session yourself.",
+    "6. When `check` says ok, run `node scripts/skill.mjs preview` for this session. Inspect and polish the built panel as described in SKILL.md, then follow the try card in the Adobe app.",
     "",
     "Do not stop to ask the developer anything while you write and check. After `check` is ok, only the try card asks them. If something is unclear, choose the simplest reading of the goal, say so in the summary, and keep going.",
     ""
@@ -623,7 +632,7 @@ export function writeBrief(out, plan, project) {
   );
   lines.push(
     "## Finish line",
-    "`check` says ok, then run `node scripts/skill.mjs session next` and do what it says. That is the try card (`feedback`): the developer loads the plugin in the Adobe app and sends bugs, or says there are no more bugs. Only after they choose \"No more bugs\" (or you run `feedback --skip` because nobody is there) do you run `session done --summary \"...\"`. The summary says what was built, where it is, and how to load it. After \"No more bugs\" say they tried it and chose that; with `--skip` or `--yes` say it was built and packaged but not run in the Adobe app, because nothing here can open the app.",
+    "After a clean check, follow session next through browser review, the optional Adobe app test, and manual Adobe feedback. Finish when the developer chooses \"No more bugs\" or manual feedback is skipped in an unattended run. Summarize the preview coverage, any actual Adobe test results, and how to load it.",
     ""
   );
   fs.writeFileSync(briefFile(out), lines.join("\n").replace(/\n{3,}/g, "\n\n"));
@@ -658,10 +667,23 @@ export async function runCheck(out, { runner, typecheckImpl, overrides = {} } = 
   const session = readMerged(out);
   const build = session.steps.find((step) => step.id === "build");
   if (!build || build.status !== "done") throw new Error("The project is not created yet. Run: node scripts/skill.mjs build");
+  if (!session.steps.some((step) => step.id === previewStep.id)) {
+    mutate(out, (draft) => {
+      const index = draft.steps.findIndex((step) => step.id === "try");
+      if (index >= 0 && !draft.steps.some((step) => step.id === previewStep.id)) {
+        draft.steps.splice(index, 0, emptySession([previewStep]).steps[0]);
+      }
+    });
+  }
+  setStep(out, "check", "running", "Building and reading the code", { doing: "Building" });
+  setStep(out, "preview", "pending", "Review the new build after check");
+  if (session.hostCheck?.status === "verified" && session.steps.some((step) => step.id === "adobe-check")) {
+    setStep(out, "adobe-check", "pending", "The rebuilt plugin has a new version to test");
+  }
   const project = session.addon.path || projectPath(plan);
   const baseline = readJson(baselineFile(out));
   const { changed } = changedSinceBaseline(project, baseline);
-    if (baseline && !changed.length) {
+  if (baseline && !changed.length) {
     setStep(out, "implement", "running", "Waiting for the code", { doing: "The starter has not been changed yet" });
     return {
       docs: docsStamp(out, plan),
@@ -672,7 +694,6 @@ export async function runCheck(out, { runner, typecheckImpl, overrides = {} } = 
     };
   }
   setStep(out, "implement", "done", `${changed.length} file${changed.length === 1 ? "" : "s"} written`);
-  setStep(out, "check", "running", "Building and reading the code", { doing: "Building" });
   const scripts = readScripts(project);
   const names = ["build", "ccx"].filter((name) => scripts[name]);
   const failures = [];
@@ -707,13 +728,13 @@ export async function runCheck(out, { runner, typecheckImpl, overrides = {} } = 
 
   const errors = findings.filter((finding) => finding.severity === "error");
   const warnings = findings.filter((finding) => finding.severity !== "error");
-  const dist = path.join(project, "dist");
+  const manifest = pluginManifest(project);
   const result = {
     docs: docsStamp(out, plan),
     project,
     build: pack.status,
     artifacts: (pack.artifacts || []).map((item) => path.join(project, item.file || String(item))),
-    loadFrom: fs.existsSync(dist) ? dist : "",
+    loadFrom: fs.existsSync(manifest) ? path.dirname(manifest) : "",
     tests: tests.ran ? (tests.passed ? "passed" : "failed") : "none",
     types: types.ran ? (types.total ? `${types.total} error${types.total === 1 ? "" : "s"} in your files` : "clean (the files you wrote)") : "not checked",
     scanned: audit.scanned.length,
@@ -731,7 +752,7 @@ export async function runCheck(out, { runner, typecheckImpl, overrides = {} } = 
   return {
     ok: true,
     ...result,
-    note: "The plugin was built and packaged. It was not run in the Adobe app: nothing here can open it.",
+    note: "The plugin was built and checked. Adobe app verification is recorded separately.",
     load
   };
 }
@@ -763,7 +784,7 @@ function loadHelp(plan, result) {
   const label = hostLabel(plan.host);
   const ccx = result.artifacts.find((file) => /\.ccx$/i.test(file));
   return [
-    `Open UXP Developer Tool, choose Add Plugin, select ${path.join(result.loadFrom || "dist", "manifest.json")}, then Load.`,
+    `Open UXP Developer Tool, choose Add Plugin, select ${path.join(result.loadFrom || path.join(result.project, "dist"), "manifest.json")}, then Load.`,
     ccx ? `Or double-click ${ccx} to install it in ${label}.` : ""
   ].filter(Boolean).join(" ");
 }

@@ -3,13 +3,16 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { ATTACH_LIMITS, answerFields, appendAnswerLine, files, matchOption, now, readMerged, readReport, readSession, saveFeedbackImages } from "./session.mjs";
+import { acceptsComments, commentKinds, postComment, PREVIEW_COMMENT_IMAGES, previewDocument, workbenchOpen } from "./workbench.mjs";
 
 const MAX_BODY = 64 * 1024;
 // Only a question that takes screenshots may send a larger body: six images of up to 5 MB, as base64.
 const MAX_ATTACH_BODY = Math.ceil(ATTACH_LIMITS.images * ATTACH_LIMITS.imageBytes * 1.4) + 64 * 1024;
+const MAX_COMMENT_BODY = Math.ceil(PREVIEW_COMMENT_IMAGES * ATTACH_LIMITS.imageBytes * 1.4) + MAX_BODY;
 const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
-const ASSET_TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const ASSET_TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8" };
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; frame-src about: blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-modals allow-forms";
 
 /**
  * The review dashboard. One session folder, one token, loopback only.
@@ -38,10 +41,11 @@ export function createDashboardServer({ out, assets, token = crypto.randomBytes(
     const url = new URL(req.url, "http://localhost");
     if (!hostAllowed(req.headers.host)) return send(res, 421, { error: "Wrong host. Use the link the agent printed." });
     if (!originAllowed(req)) return send(res, 403, { error: "Cross-site request refused." });
+    if (req.method === "GET" && url.pathname.startsWith("/live-preview/")) return livePreview(req, res, url.pathname.slice(14));
     if (!tokenOk(req, url)) return deny(res, req, url);
 
     if (req.method === "GET" && url.pathname === "/") return page(res);
-    if (req.method === "GET" && (url.pathname === "/app.css" || url.pathname === "/app.js" || url.pathname === "/theme.js")) return asset(res, url.pathname.slice(1));
+    if (req.method === "GET" && (url.pathname === "/app.css" || url.pathname === "/app.js" || url.pathname === "/theme.js" || url.pathname === "/preview-errors.mjs")) return asset(res, url.pathname.slice(1));
     if (req.method === "GET" && url.pathname === "/api/ping") return send(res, 200, { ok: true, pid: process.pid });
     if (req.method === "GET" && url.pathname === "/api/state") return send(res, 200, snapshot());
     if (req.method === "GET" && url.pathname === "/api/events") return events(req, res);
@@ -52,6 +56,7 @@ export function createDashboardServer({ out, assets, token = crypto.randomBytes(
       noteActivity();
       return answer(req, res);
     }
+    if (req.method === "POST" && url.pathname === "/api/preview-feedback") return addPreviewFeedback(req, res);
     return send(res, 404, { error: "Not found." });
   }
 
@@ -104,6 +109,9 @@ export function createDashboardServer({ out, assets, token = crypto.randomBytes(
       // Is anyone listening for the user's answer? An open long poll is the proof.
       agent: { waiting: waiters.size, lastPollAt: lastPollAt ? new Date(lastPollAt).toISOString() : "", seenAt: merged?.agentSeenAt || "" },
       session: merged,
+      workbench: workbenchOpen(merged) || merged?.livePreview
+        ? { acceptsComments: acceptsComments(merged), kinds: commentKinds }
+        : null,
       report: {
         addon: report.addon || "",
         docsSha: report.docsSha || "",
@@ -122,6 +130,34 @@ export function createDashboardServer({ out, assets, token = crypto.randomBytes(
         }))
       }
     };
+  }
+
+  function livePreview(req, res, id) {
+    // The random revision URL grants access to this one sandboxed document without exposing the dashboard token.
+    if (req.headers["sec-fetch-dest"] !== "iframe" || req.headers["sec-fetch-site"] !== "same-origin") {
+      return send(res, 403, { error: "Open the preview in its dashboard." });
+    }
+    const file = previewDocument(out, id);
+    if (!file || !fs.existsSync(file)) return send(res, 404, { error: "Preview revision unavailable." });
+    res.writeHead(200, { ...headers("text/html; charset=utf-8"), "content-security-policy": PREVIEW_CSP });
+    res.end(fs.readFileSync(file));
+  }
+
+  async function addPreviewFeedback(req, res) {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Send JSON." });
+    let body;
+    try {
+      const limit = acceptsComments(readMerged(out)) ? MAX_COMMENT_BODY : MAX_BODY;
+      body = JSON.parse(await readBody(req, limit));
+    } catch (error) {
+      return send(res, /too large/i.test(error.message) ? 413 : 400, { error: error.message });
+    }
+    const { status, ...result } = postComment(out, body);
+    if (status < 300) {
+      noteActivity();
+      wake();
+    }
+    return send(res, status, result);
   }
 
   function events(req, res) {
