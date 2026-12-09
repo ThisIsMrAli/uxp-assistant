@@ -310,6 +310,8 @@ export async function runPreview(out, { approve, skip, reason, playground, manif
     const project = session.addon.path;
     const checkout = findCheckout(project, playground);
     if (!checkout) throw new Error("No built UXP Playground checkout found. Pass --playground <checkout> after running npm install and npm run build there.");
+    const entry = path.join(checkout, "dist", "index.html");
+    report.playground = { checkout: path.resolve(checkout), entrySha256: createHash("sha256").update(fs.readFileSync(entry)).digest("hex") };
     if (draft && readScripts(project)?.build) {
       const build = runPackage(project, { only: ["build"] });
       if (build.status === "failed") throw new Error(build.reason);

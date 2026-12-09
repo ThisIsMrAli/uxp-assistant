@@ -77,3 +77,18 @@ Use `session findings` to get the open list and absolute screenshot paths. Fix o
 The dashboard can resize the live panel to a custom width and height. For repeatable approval evidence, use `preview --sizes 320x450,710x520`. These sizes are added to the manifest-based views. If a script is reviewing a local WebView, pass the nested frame to `capture("state", { surface: frame.frameLocator("webview iframe") })` and keep a different capture name for each state.
 
 During implementation, users can paste, drop, or upload up to three images with each preview comment. A comment can contain text, images, or both. The CLI returns absolute attachment paths. Open the images, address what they show, reply in the workbench, and publish a new version. The manual Adobe app round remains available for host screenshots and continues until the user accepts.
+
+
+## Native and WebView dashboard verification
+
+Build UXP Playground after updating its checkout. UXP Assistant loads the local `dist` and records its location and entry digest in the preview report. Load the plugin's complete built folder, including the WebView HTML, CSS, module chunks, and local assets. Use the nested `webview iframe` in a walk to check the visible result and verify host messages in both directions.
+
+The live dashboard permits `data:` requests for Playground's bundled resources. Remote WebViews and external service calls require native host testing.
+
+The integration regression exercises a native Spectrum control and a bundled WebView with local CSS, a JavaScript chunk, JSON, and a round-trip host message. It verifies each interaction in both headless captures and the live dashboard. Run it from the UXP Assistant repository with a built Playground checkout and Playwright Chromium installed.
+
+```bash
+UXP_PLAYGROUND_TEST_DIR=/absolute/path/to/uxp-playground node --test test/dashboard-preview.test.mjs
+```
+
+Set `UXP_PLAYGROUND_TEST_CHANNEL=chrome` to use installed Chrome for the dashboard portion.
